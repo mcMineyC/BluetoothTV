@@ -10,20 +10,25 @@
 #   recon2    more probes: /etc/bluetool, otool imports, uart strings -> out/recon/2*.txt
 #   disasm    otool disassembly of local binaries + callers of socket/connect/ioctl -> out/*.s
 #   probe     build tools/probe_ctl.c with the JellyfinTV toolchain, push, run (connect-only)
-#   hci       UNLOADS BTServer briefly, opens the BT UART control (unit 2), sends 2 read-only
-#             HCI commands, reloads BTServer. Asks for confirmation (HCI_YES=1 skips).
-#   bluetool  same unload, but drives Apple's own BlueTool CLI (device/hci info/wake) as a
-#             reference, compares with hci_probe. BT_BOOT=1 also runs `BlueTool -F boot`.
+#   hci       UNLOADS BTServer (left unloaded), runs hci_probe (3 Mbaud termios + /dev/btwake +
+#             6 read-only HCI commands). Asks for confirmation (HCI_YES=1 skips).
+#   bluetool  same unload; drives Apple's own BlueTool CLI (device/hci info/wake) as a reference,
+#             compares with hci_probe. BT_BOOT=1 also runs `BlueTool -F boot`. Asks for confirmation.
 #   trace     same unload; runs BlueTool with tools/trace.c injected (DYLD_INSERT_LIBRARIES) to log
-#             every open/ioctl/setsockopt/read/write it does (wake mechanism, baud, HCI framing).
+#             every open/ioctl/setsockopt/read/write it does. Asks for confirmation.
+#   link      same unload; runs hci_probe with no confirmation prompt.
 #   extract   offline analysis of local BlueTool/BTServer -> out/ (HCD blobs, strings)
 #   stty      read UART termios (opt-in: first step that opens the BT UART)
 #   all       ping verify backup recon extract   (NOT stty)
 #
+# Each stage that completes successfully is committed (the repo tracks ALL files, no ignores):
+#   git add . && git commit -m "Stage <name> Complete"   (see commit_stage below).
+#
 # Env: ATV_IP (default 192.168.1.67), ATV_PASSWORD (default alpine), PYTHON,
 #      JFTV (JellyfinTV checkout with vendor/sdk, default ~/Developer/JellyfinTV).
-# Nothing here writes to the box except pushing tools to /var/mobile/bt/. It never
-# unloads daemons or writes to the UART.
+# Stages hci, bluetool, trace and link UNLOAD com.apple.BTServer and NEVER reload it; each prints the
+# reload command when it finishes. hci_probe sends read-only HCI commands to the BT UART. Everything
+# else is read-only on the box apart from pushing tools to /var/mobile/bt/.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 IP="${ATV_IP:-192.168.1.67}"
@@ -37,6 +42,13 @@ SDK="$JFTV/vendor/sdk/iPhoneOS9.3.sdk"
 
 run() { sh "$ATV_SH" "$IP" "$@"; }
 say() { printf '==> %s\n' "$*" >&2; }
+
+BT_PLIST=/System/Library/LaunchDaemons/com.apple.BTServer.plist
+# Stages that unload BTServer never reload it. They end by printing how to.
+reload_hint() {
+  say "BTServer is left UNLOADED (no stage reloads it). To reload Apple's BT stack:"
+  say "  sh $ATV_SH $IP 'launchctl load $BT_PLIST'"
+}
 
 # run with a watchdog: run_t <seconds> <cmd>
 run_t() {
@@ -147,9 +159,8 @@ cmd_probe() {
 }
 
 cmd_hci() {
-  say "This UNLOADS com.apple.BTServer for ~10 s (BT remote/keyboard drop; IR remote and SSH stay up),"
-  say "sends 2 read-only HCI commands on the BT UART, then reloads it (also in an EXIT trap on the box)."
-  say "If BT stays dead afterwards: launchctl load /System/Library/LaunchDaemons/com.apple.BTServer.plist, or reboot."
+  say "This UNLOADS com.apple.BTServer and leaves it unloaded (BT remote/keyboard drop; IR remote and SSH stay up)."
+  say "Runs hci_probe (read-only HCI commands on the BT UART). The reload command is printed at the end."
   if [ "${HCI_YES:-}" != 1 ]; then
     read -r -p "Proceed? [y/N] " ans
     case "$ans" in y|Y) ;; *) say aborted; return 1 ;; esac
@@ -157,16 +168,16 @@ cmd_hci() {
   build_tool hci_probe && push_tool hci_probe || return 1
   mkdir -p "$OUT/recon"
   run_t 60 'P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
-trap "launchctl load $P" EXIT HUP INT TERM
 echo "== before"; ps aux | grep -E "BlueTool|BTServer" | grep -v grep
-launchctl unload $P; sleep 2
+launchctl unload $P 2>&1; sleep 2
 echo "== after unload"; ps aux | grep -E "BlueTool|BTServer" | grep -v grep
-/var/mobile/bt/hci_probe 2 2 2>&1
-echo "== done, reloading BTServer"' | tee "$OUT/recon/31-hci-probe.txt"
+/var/mobile/bt/hci_probe 0 3 3000000 2>&1
+echo "== done (BTServer left unloaded)"' | tee "$OUT/recon/31-hci-probe.txt"
+  reload_hint
 }
 
 cmd_bluetool() {
-  say "UNLOADS com.apple.BTServer (~1-2 min max), runs BlueTool CLI + hci_probe, reloads it (EXIT trap on box)."
+  say "UNLOADS com.apple.BTServer and leaves it unloaded; runs BlueTool CLI + hci_probe. Reload command printed at the end."
   say "Commands used: device -D -S, hci info, wake on/off. BT_BOOT=1 adds 'BlueTool -F boot' (power-cycles chip, loads fw: what BTServer triggers itself)."
   if [ "${HCI_YES:-}" != 1 ]; then
     read -r -p "Proceed? [y/N] " ans
@@ -179,22 +190,36 @@ cmd_bluetool() {
 P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
 B=/var/mobile/bt
 BT=/usr/sbin/BlueTool
-trap "launchctl load $P" EXIT HUP INT TERM
 t() { "$@" < /dev/null 2>&1 & p=$!; ( sleep 20; kill -9 $p 2>/dev/null ) & w=$!; wait $p; kill $w 2>/dev/null; }
 printf "device -D -S\nhci info\n" > $B/t1.script
 printf "device -D -S\nwake on\nhci info\nwake off\n" > $B/t2.script
 echo "== unload"; launchctl unload $P; sleep 2
 ps aux | grep -E "BlueTool|BTServer" | grep -v grep
 echo "== t1: BlueTool device + hci info"; t $BT -f $B/t1.script
-echo "== hci_probe (our H4 framing)"; t $B/hci_probe 2 2
+echo "== hci_probe (replays the BlueTool recipe)"; t $B/hci_probe 0 3 3000000
 echo "== t2: BlueTool with wake on"; t $BT -f $B/t2.script
 EOS
 )
   if [ "${BT_BOOT:-0}" = 1 ]; then
-    script="$script"$'\n''echo "== boot: BlueTool -F boot"; t $BT -F boot'$'\n''echo "== t1 after boot"; t $BT -f $B/t1.script'$'\n''echo "== hci_probe after boot"; t $B/hci_probe 2 2'
+    script="$script"$'\n''echo "== boot: BlueTool -F boot"; t $BT -F boot'$'\n''echo "== t1 after boot"; t $BT -f $B/t1.script'$'\n''echo "== hci_probe after boot"; t $B/hci_probe 0 3 3000000'
   fi
-  script="$script"$'\n''echo "== done, reloading BTServer"'
+  script="$script"$'\n''echo "== done (BTServer left unloaded)"'
   run_t 170 "$script" | tee "$OUT/recon/32-bluetool-cli.txt"
+  reload_hint
+}
+
+cmd_link() {
+  say "unloading BTServer (left unloaded; the reload command is printed at the end)"
+  build_tool hci_probe && push_tool hci_probe || return 1
+  mkdir -p "$OUT/recon"
+  run_t 90 'P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
+B=/var/mobile/bt
+t() { "$@" < /dev/null 2>&1 & p=$!; ( sleep 40; kill -9 $p 2>/dev/null ) & w=$!; wait $p; kill $w 2>/dev/null; }
+echo "== unload"; launchctl unload $P 2>&1; sleep 2
+ps aux | grep -E "BlueTool|BTServer" | grep -v grep
+echo "== hci_probe"; t $B/hci_probe 0 3 3000000
+echo "== done (BTServer left unloaded)"' | tee "$OUT/recon/34-link.txt"
+  reload_hint
 }
 
 build_dylib() { # build_dylib <name>   (tools/<name>.c -> out/bin/<name>.dylib, fake-signed)
@@ -207,7 +232,7 @@ build_dylib() { # build_dylib <name>   (tools/<name>.c -> out/bin/<name>.dylib, 
 }
 
 cmd_trace() {
-  say "UNLOADS com.apple.BTServer, runs BlueTool with trace.dylib injected, reloads BTServer (EXIT trap on box)."
+  say "UNLOADS com.apple.BTServer and leaves it unloaded; runs BlueTool with trace.dylib injected. Reload command printed at the end."
   say "Script: device -D -S / wake on / hci info / wake off (the one that worked). If dyld refuses the dylib, output says so."
   if [ "${HCI_YES:-}" != 1 ]; then
     read -r -p "Proceed? [y/N] " ans
@@ -220,7 +245,6 @@ cmd_trace() {
 P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
 B=/var/mobile/bt
 BT=/usr/sbin/BlueTool
-trap "launchctl load $P" EXIT HUP INT TERM
 t() { "$@" < /dev/null 2>&1 & p=$!; ( sleep 25; kill -9 $p 2>/dev/null ) & w=$!; wait $p; kill $w 2>/dev/null; }
 printf "device -D -S\nwake on\nhci info\nwake off\n" > $B/t2.script
 rm -f $B/trace.log
@@ -231,10 +255,11 @@ t $BT -f $B/t2.script
 unset DYLD_INSERT_LIBRARIES BT_TRACE_LOG
 echo "== trace.log ($(wc -l < $B/trace.log 2>/dev/null) lines)"
 cat $B/trace.log 2>&1
-echo "== done, reloading BTServer"
+echo "== done (BTServer left unloaded)"
 EOS
 )
   run_t 90 "$script" | tee "$OUT/recon/33-trace.txt"
+  reload_hint
 }
 
 # callers <asm-file> <label> <hex-addr-of-stub> : lines around each call to that stub
@@ -276,20 +301,42 @@ cmd_extract() {
   "$PY" "$HERE/tools/analyze_bluetool.py" --bluetool "$BLUETOOL" --btserver "$BTSERVER" --out "$OUT"
 }
 
+# commit_stage <name>: after a stage finishes OK -> git add . && git commit -m "Stage <name> Complete"
+# --allow-empty so every completed run leaves a marker even if outputs are byte-identical.
+# A commit failure (e.g. no git user configured) is reported but never fails the stage.
+commit_stage() {
+  command -v git >/dev/null 2>&1 || { say "git not found, skipping commit"; return 0; }
+  (
+    cd "$HERE" || exit 0
+    [ -d .git ] || git init -q
+    git add . && git commit -q --allow-empty -m "Stage $1 Complete" \
+      && say "git: Stage $1 Complete" \
+      || say "git commit failed (git user.name/user.email set?). Stage output is intact."
+  )
+  return 0
+}
+
+# stage <name> <function>: run the stage; commit only if it returned success.
+# NB: stages that end in `| tee` return tee's status, so "Complete" means "ran to the end",
+# not "the result was good". Read the stage's output file.
+stage() { "$2" && commit_stage "$1"; }
+
 step="${1:-}"
 case "$step" in
-  ping)    cmd_ping ;;
-  verify)  cmd_verify ;;
-  backup)  cmd_backup ;;
-  recon)   cmd_recon ;;
-  recon2)  cmd_recon2 ;;
-  disasm)  cmd_disasm ;;
-  probe)   cmd_probe ;;
-  hci)     cmd_hci ;;
-  bluetool) cmd_bluetool ;;
-  trace)   cmd_trace ;;
-  extract) cmd_extract ;;
-  stty)    cmd_stty ;;
-  all)     cmd_ping && cmd_verify && cmd_backup && cmd_recon && cmd_extract ;;
-  *) sed -n '2,25p' "$0"; exit 1 ;;
+  ping)     stage ping cmd_ping ;;
+  verify)   stage verify cmd_verify ;;
+  backup)   stage backup cmd_backup ;;
+  recon)    stage recon cmd_recon ;;
+  recon2)   stage recon2 cmd_recon2 ;;
+  disasm)   stage disasm cmd_disasm ;;
+  probe)    stage probe cmd_probe ;;
+  hci)      stage hci cmd_hci ;;
+  bluetool) stage bluetool cmd_bluetool ;;
+  trace)    stage trace cmd_trace ;;
+  link)     stage link cmd_link ;;
+  extract)  stage extract cmd_extract ;;
+  stty)     stage stty cmd_stty ;;
+  all)      stage ping cmd_ping && stage verify cmd_verify && stage backup cmd_backup \
+              && stage recon cmd_recon && stage extract cmd_extract ;;
+  *) awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "$0"; exit 1 ;;
 esac
