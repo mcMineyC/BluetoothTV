@@ -14,6 +14,8 @@
 #             HCI commands, reloads BTServer. Asks for confirmation (HCI_YES=1 skips).
 #   bluetool  same unload, but drives Apple's own BlueTool CLI (device/hci info/wake) as a
 #             reference, compares with hci_probe. BT_BOOT=1 also runs `BlueTool -F boot`.
+#   trace     same unload; runs BlueTool with tools/trace.c injected (DYLD_INSERT_LIBRARIES) to log
+#             every open/ioctl/setsockopt/read/write it does (wake mechanism, baud, HCI framing).
 #   extract   offline analysis of local BlueTool/BTServer -> out/ (HCD blobs, strings)
 #   stty      read UART termios (opt-in: first step that opens the BT UART)
 #   all       ping verify backup recon extract   (NOT stty)
@@ -195,6 +197,46 @@ EOS
   run_t 170 "$script" | tee "$OUT/recon/32-bluetool-cli.txt"
 }
 
+build_dylib() { # build_dylib <name>   (tools/<name>.c -> out/bin/<name>.dylib, fake-signed)
+  [ -d "$SDK" ] || { say "SDK missing: $SDK"; return 1; }
+  mkdir -p "$OUT/bin"
+  clang -dynamiclib -target armv7-apple-ios8.0 -isysroot "$SDK" -Os -g -Wall -Wno-deprecated-declarations \
+    -o "$OUT/bin/$1.dylib" "$HERE/tools/$1.c" -Wl,-w -Wl,-undefined,dynamic_lookup || return 1
+  ldid -S "$OUT/bin/$1.dylib" || return 1
+  say "built $OUT/bin/$1.dylib"
+}
+
+cmd_trace() {
+  say "UNLOADS com.apple.BTServer, runs BlueTool with trace.dylib injected, reloads BTServer (EXIT trap on box)."
+  say "Script: device -D -S / wake on / hci info / wake off (the one that worked). If dyld refuses the dylib, output says so."
+  if [ "${HCI_YES:-}" != 1 ]; then
+    read -r -p "Proceed? [y/N] " ans
+    case "$ans" in y|Y) ;; *) say aborted; return 1 ;; esac
+  fi
+  build_dylib trace && push_tool trace.dylib || return 1
+  mkdir -p "$OUT/recon"
+  local script
+  script=$(cat <<'EOS'
+P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
+B=/var/mobile/bt
+BT=/usr/sbin/BlueTool
+trap "launchctl load $P" EXIT HUP INT TERM
+t() { "$@" < /dev/null 2>&1 & p=$!; ( sleep 25; kill -9 $p 2>/dev/null ) & w=$!; wait $p; kill $w 2>/dev/null; }
+printf "device -D -S\nwake on\nhci info\nwake off\n" > $B/t2.script
+rm -f $B/trace.log
+echo "== unload"; launchctl unload $P; sleep 2
+echo "== traced BlueTool t2"
+export DYLD_INSERT_LIBRARIES=$B/trace.dylib BT_TRACE_LOG=$B/trace.log
+t $BT -f $B/t2.script
+unset DYLD_INSERT_LIBRARIES BT_TRACE_LOG
+echo "== trace.log ($(wc -l < $B/trace.log 2>/dev/null) lines)"
+cat $B/trace.log 2>&1
+echo "== done, reloading BTServer"
+EOS
+)
+  run_t 90 "$script" | tee "$OUT/recon/33-trace.txt"
+}
+
 # callers <asm-file> <label> <hex-addr-of-stub> : lines around each call to that stub
 callers() {
   grep -n -B12 -A6 -E "(bl|blx|b)[[:space:]]+0x0*$3([^0-9a-f]|$)" "$1" | head -600 > "$OUT/$2.txt"
@@ -245,8 +287,9 @@ case "$step" in
   probe)   cmd_probe ;;
   hci)     cmd_hci ;;
   bluetool) cmd_bluetool ;;
+  trace)   cmd_trace ;;
   extract) cmd_extract ;;
   stty)    cmd_stty ;;
   all)     cmd_ping && cmd_verify && cmd_backup && cmd_recon && cmd_extract ;;
-  *) sed -n '2,23p' "$0"; exit 1 ;;
+  *) sed -n '2,25p' "$0"; exit 1 ;;
 esac
