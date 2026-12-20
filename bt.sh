@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# BluetoothTV driver: recon + firmware extraction for the Apple TV 3 (BCM4334).
+#
+#   bash bt.sh <step> [...]
+#
+#   ping      check ssh, print uname/id
+#   verify    compare local BlueTool/BTServer against the box (size, md5 if present)
+#   backup    copy BT launchd plists, BT binaries, MobileBluetooth dir -> out/backup/
+#   recon     read-only probes (tools, logs, sysctl, audio frameworks) -> out/recon/
+#   recon2    more probes: /etc/bluetool, otool imports, uart strings -> out/recon/2*.txt
+#   disasm    otool disassembly of local binaries + callers of socket/connect/ioctl -> out/*.s
+#   probe     build tools/probe_ctl.c with the JellyfinTV toolchain, push, run (connect-only)
+#   hci       UNLOADS BTServer briefly, opens the BT UART control (unit 2), sends 2 read-only
+#             HCI commands, reloads BTServer. Asks for confirmation (HCI_YES=1 skips).
+#   bluetool  same unload, but drives Apple's own BlueTool CLI (device/hci info/wake) as a
+#             reference, compares with hci_probe. BT_BOOT=1 also runs `BlueTool -F boot`.
+#   extract   offline analysis of local BlueTool/BTServer -> out/ (HCD blobs, strings)
+#   stty      read UART termios (opt-in: first step that opens the BT UART)
+#   all       ping verify backup recon extract   (NOT stty)
+#
+# Env: ATV_IP (default 192.168.1.67), ATV_PASSWORD (default alpine), PYTHON,
+#      JFTV (JellyfinTV checkout with vendor/sdk, default ~/Developer/JellyfinTV).
+# Nothing here writes to the box except pushing tools to /var/mobile/bt/. It never
+# unloads daemons or writes to the UART.
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+IP="${ATV_IP:-192.168.1.67}"
+ATV_SH="${ATV_SH:-$HERE/tools/atv.sh}"
+OUT="$HERE/out"
+BLUETOOL="${BLUETOOL:-$HERE/BlueTool}"
+BTSERVER="${BTSERVER:-$HERE/BTServer}"
+PY="${PYTHON:-python3}"
+JFTV="${JFTV:-$HOME/Developer/JellyfinTV}"
+SDK="$JFTV/vendor/sdk/iPhoneOS9.3.sdk"
+
+run() { sh "$ATV_SH" "$IP" "$@"; }
+say() { printf '==> %s\n' "$*" >&2; }
+
+# run with a watchdog: run_t <seconds> <cmd>
+run_t() {
+  local t="$1"; shift
+  run "$@" &
+  local p=$!
+  ( sleep "$t"; pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null ) &
+  local w=$!
+  wait "$p" 2>/dev/null
+  local rc=$?
+  kill "$w" 2>/dev/null
+  return "$rc"
+}
+
+# pull <remote> <local>: binary-safe copy via ssh cat, size-verified
+pull() {
+  mkdir -p "$(dirname "$2")"
+  if ! run "cat '$1'" > "$2" 2>"$2.err"; then say "FAIL  $1 ($(head -c 200 "$2.err"))"; return 1; fi
+  [ -s "$2.err" ] || rm -f "$2.err"
+  local rsz lsz
+  rsz="$(run "wc -c < '$1'" 2>/dev/null | tr -d ' \r\n')"
+  lsz="$(wc -c < "$2" | tr -d ' ')"
+  if [ "$rsz" = "$lsz" ]; then say "ok    $1 ($lsz bytes)"; else say "SIZE MISMATCH $1 remote=$rsz local=$lsz"; return 1; fi
+}
+
+cmd_ping() {
+  say "ping $IP"
+  run 'uname -a; id' || { say "ssh failed (box asleep? wrong IP? sshd up?)"; return 1; }
+}
+
+cmd_verify() {
+  local f
+  for f in BlueTool BTServer; do
+    local local_f="$HERE/$f"
+    [ -f "$local_f" ] || { say "missing local $local_f"; continue; }
+    local rsz lsz rmd lmd
+    rsz="$(run "wc -c < /usr/sbin/$f" | tr -d ' \r\n')"
+    lsz="$(wc -c < "$local_f" | tr -d ' ')"
+    rmd="$(run "md5 -q /usr/sbin/$f 2>/dev/null || md5sum /usr/sbin/$f 2>/dev/null" | awk '{print $1}' | tr -d '\r')"
+    lmd="$(md5 -q "$local_f" 2>/dev/null || md5sum "$local_f" | awk '{print $1}')"
+    printf '%-10s size remote=%s local=%s' "$f" "$rsz" "$lsz"
+    if [ -n "$rmd" ]; then printf '  md5 remote=%s local=%s' "$rmd" "$lmd"; fi
+    if [ "$rsz" = "$lsz" ] && { [ -z "$rmd" ] || [ "$rmd" = "$lmd" ]; }; then echo '  MATCH'; else echo '  DIFFERENT'; fi
+  done
+}
+
+cmd_backup() {
+  local B="$OUT/backup" f
+  say "backup -> $B"
+  for f in $(run 'ls /System/Library/LaunchDaemons/com.apple.B*.plist' | tr -d '\r'); do pull "$f" "$B$f"; done
+  for f in BlueTool BTServer BTAvrcp BTLEServer BTMap BTPbap; do pull "/usr/sbin/$f" "$B/usr/sbin/$f"; done
+  for f in $(run 'ls /private/var/mobile/Library/MobileBluetooth/* /private/var/mobile/Library/Preferences/*luetooth* 2>/dev/null' | tr -d '\r'); do
+    pull "$f" "$B$f"
+  done
+}
+
+r() { # r <name> <remote command>
+  mkdir -p "$OUT/recon"
+  say "recon $1"
+  { echo "# $2"; run "$2" 2>&1; } > "$OUT/recon/$1.txt"
+}
+
+cmd_recon() {
+  r 01-system     'uname -a; sysctl hw.machine hw.model kern.osversion kern.version 2>&1; cat /System/Library/CoreServices/SystemVersion.plist 2>&1 | head -c 3000'
+  r 02-launchd    'launchctl list 2>&1 | grep -i -E "blue|bt|audio|media|airplay"'
+  r 03-ps         'ps aux 2>&1 | grep -i -E "blue|BT|mediaserver|coreaudio|AppleTV|airplay" | grep -v grep'
+  r 04-dev        'ls -la /dev | grep -i -E "blue|bt|uart|aes"'
+  r 05-bins       'ls -la /usr/sbin /usr/bin /bin /sbin /usr/local/bin 2>/dev/null | grep -i -E "lsof|ioreg|nvram|plutil|otool|gdb|lldb|stty|strings|clang|gcc|tar |python|killall|debugserver|cycript|sysctl|dmesg|syslog|gestalt|launchctl|ldid|jtool|xxd|hexdump|od "'
+  r 06-uart-owner 'lsof 2>&1 | grep -i -E "bluetooth|uart" | head -20'
+  r 07-logs       'dmesg 2>&1 | grep -i -E "bluetooth|bt|hci|uart|bcm" | tail -100; echo ---; ls -la /private/var/log /private/var/mobile/Library/Logs /private/var/mobile/Library/Logs/Bluetooth 2>&1'
+  r 08-syslog     'syslog 2>&1 | grep -i -E "bluetool|btserver|\.hcd|bluetooth|hci" | tail -150'
+  r 09-hw-config  'nvram -p 2>&1 | head -60; echo ---; sysctl -a 2>&1 | grep -i -E "bluetooth|wifi|module|board|chip|hw\." | head -60'
+  r 10-bt-files   'ls -laR /private/var/mobile/Library/MobileBluetooth 2>&1 | head -40; ls -la /private/var/mobile/Library/Preferences 2>&1 | grep -i -E "blue|bt"'
+  r 11-audio-fw   'ls /System/Library/Frameworks 2>&1 | grep -i -E "audio|av|core"; echo ---; ls /System/Library/PrivateFrameworks 2>&1 | grep -i -E "bluetooth|audio|airplay|mediaremote|celestial|mediaserver"; echo ---; ls /usr/sbin /usr/libexec 2>&1 | grep -i -E "mediaserver|audio|airplay|coreaudio"'
+  r 12-daemon-plists 'for f in /System/Library/LaunchDaemons/com.apple.B*.plist /System/Library/LaunchDaemons/*ediaserver*.plist /System/Library/LaunchDaemons/*udio*.plist; do echo "== $f"; ls -la "$f" 2>&1; done'
+  say "recon done -> $OUT/recon/"
+}
+
+cmd_recon2() {
+  r 20-etc-bluetool 'ls -laR /etc/bluetool /usr/share/bluetool /private/etc/bluetool 2>&1 | head -40'
+  r 21-kexts        'ls /System/Library/Extensions 2>&1 | grep -i -E "blue|uart|serial|bcm"; echo ---; kextstat 2>&1 | grep -i -E "blue|uart|bcm"'
+  r 22-otool-btsrv  'otool -L /usr/sbin/BTServer 2>&1; echo ---; otool -Iv /usr/sbin/BTServer 2>&1 | grep -i -E "socket|connect|ioctl|open|termios|tcsetattr|xpc|IOKit" | head -60'
+  r 23-otool-btool  'otool -L /usr/sbin/BlueTool 2>&1; echo ---; otool -Iv /usr/sbin/BlueTool 2>&1 | grep -i -E "socket|connect|ioctl|open|termios|tcsetattr|xpc|IOKit|IORegistry" | head -60'
+  r 24-uart-strings 'grep -a -o -E "com\.apple\.[A-Za-z.]*(uart|bluetooth)[A-Za-z.]*" /usr/sbin/BTServer /usr/sbin/BlueTool | sort -u'
+  r 25-mediaserver  'cat /System/Library/LaunchDaemons/com.apple.mediaserverd.plist 2>&1 | head -c 2600 | plutil -p - 2>&1 | head -60'
+  say "recon2 done -> $OUT/recon/2*.txt"
+}
+
+build_tool() { # build_tool <name>   (tools/<name>.c -> out/bin/<name>, fake-signed)
+  [ -d "$SDK" ] || { say "SDK missing: $SDK (set JFTV, or run JellyfinTV/tools/setup-sdk.sh)"; return 1; }
+  mkdir -p "$OUT/bin"
+  clang -target armv7-apple-ios8.0 -isysroot "$SDK" -Os -g -Wall -Wno-deprecated-declarations \
+    -o "$OUT/bin/$1" "$HERE/tools/$1.c" -Wl,-w -Wl,-undefined,dynamic_lookup || return 1
+  ldid -S "$OUT/bin/$1" || return 1
+  say "built $OUT/bin/$1"
+}
+
+push_tool() { # push_tool <name> -> /var/mobile/bt/<name>
+  run "mkdir -p /var/mobile/bt && cat > /var/mobile/bt/$1 && chmod 755 /var/mobile/bt/$1" < "$OUT/bin/$1" \
+    && say "pushed /var/mobile/bt/$1"
+}
+
+cmd_probe() {
+  build_tool probe_ctl && push_tool probe_ctl || return 1
+  mkdir -p "$OUT/recon"
+  say "running probe_ctl (connect-only, never writes). If BT remote dies: killall BTServer BlueTool, or reboot."
+  run_t 40 '/var/mobile/bt/probe_ctl com.apple.uart.bluetooth 3 2>&1' | tee "$OUT/recon/30-probe-ctl.txt"
+}
+
+cmd_hci() {
+  say "This UNLOADS com.apple.BTServer for ~10 s (BT remote/keyboard drop; IR remote and SSH stay up),"
+  say "sends 2 read-only HCI commands on the BT UART, then reloads it (also in an EXIT trap on the box)."
+  say "If BT stays dead afterwards: launchctl load /System/Library/LaunchDaemons/com.apple.BTServer.plist, or reboot."
+  if [ "${HCI_YES:-}" != 1 ]; then
+    read -r -p "Proceed? [y/N] " ans
+    case "$ans" in y|Y) ;; *) say aborted; return 1 ;; esac
+  fi
+  build_tool hci_probe && push_tool hci_probe || return 1
+  mkdir -p "$OUT/recon"
+  run_t 60 'P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
+trap "launchctl load $P" EXIT HUP INT TERM
+echo "== before"; ps aux | grep -E "BlueTool|BTServer" | grep -v grep
+launchctl unload $P; sleep 2
+echo "== after unload"; ps aux | grep -E "BlueTool|BTServer" | grep -v grep
+/var/mobile/bt/hci_probe 2 2 2>&1
+echo "== done, reloading BTServer"' | tee "$OUT/recon/31-hci-probe.txt"
+}
+
+cmd_bluetool() {
+  say "UNLOADS com.apple.BTServer (~1-2 min max), runs BlueTool CLI + hci_probe, reloads it (EXIT trap on box)."
+  say "Commands used: device -D -S, hci info, wake on/off. BT_BOOT=1 adds 'BlueTool -F boot' (power-cycles chip, loads fw: what BTServer triggers itself)."
+  if [ "${HCI_YES:-}" != 1 ]; then
+    read -r -p "Proceed? [y/N] " ans
+    case "$ans" in y|Y) ;; *) say aborted; return 1 ;; esac
+  fi
+  build_tool hci_probe && push_tool hci_probe || return 1
+  mkdir -p "$OUT/recon"
+  local script
+  script=$(cat <<'EOS'
+P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
+B=/var/mobile/bt
+BT=/usr/sbin/BlueTool
+trap "launchctl load $P" EXIT HUP INT TERM
+t() { "$@" < /dev/null 2>&1 & p=$!; ( sleep 20; kill -9 $p 2>/dev/null ) & w=$!; wait $p; kill $w 2>/dev/null; }
+printf "device -D -S\nhci info\n" > $B/t1.script
+printf "device -D -S\nwake on\nhci info\nwake off\n" > $B/t2.script
+echo "== unload"; launchctl unload $P; sleep 2
+ps aux | grep -E "BlueTool|BTServer" | grep -v grep
+echo "== t1: BlueTool device + hci info"; t $BT -f $B/t1.script
+echo "== hci_probe (our H4 framing)"; t $B/hci_probe 2 2
+echo "== t2: BlueTool with wake on"; t $BT -f $B/t2.script
+EOS
+)
+  if [ "${BT_BOOT:-0}" = 1 ]; then
+    script="$script"$'\n''echo "== boot: BlueTool -F boot"; t $BT -F boot'$'\n''echo "== t1 after boot"; t $BT -f $B/t1.script'$'\n''echo "== hci_probe after boot"; t $B/hci_probe 2 2'
+  fi
+  script="$script"$'\n''echo "== done, reloading BTServer"'
+  run_t 170 "$script" | tee "$OUT/recon/32-bluetool-cli.txt"
+}
+
+# callers <asm-file> <label> <hex-addr-of-stub> : lines around each call to that stub
+callers() {
+  grep -n -B12 -A6 -E "(bl|blx|b)[[:space:]]+0x0*$3([^0-9a-f]|$)" "$1" | head -600 > "$OUT/$2.txt"
+  say "$2: $(grep -c -E "(bl|blx|b)[[:space:]]+0x0*$3([^0-9a-f]|$)" "$1") call sites -> $OUT/$2.txt"
+}
+
+cmd_disasm() {
+  command -v otool >/dev/null || { say "otool missing (Xcode command line tools)"; return 1; }
+  mkdir -p "$OUT"
+  otool -tvV "$BLUETOOL" > "$OUT/BlueTool.s" 2>"$OUT/BlueTool.s.err" || say "otool BlueTool failed, see BlueTool.s.err"
+  otool -tvV "$BTSERVER" > "$OUT/BTServer.s" 2>"$OUT/BTServer.s.err" || say "otool BTServer failed, see BTServer.s.err"
+  # stub addresses from recon/22 + 23 (otool -Iv): BlueTool socket 1c4f4 connect 1c2e4 ioctl 1c404;
+  # BTServer socket 19fcb4 connect 19faa4 ioctl 19fb78
+  callers "$OUT/BlueTool.s" BlueTool.socket-callers 1c4f4
+  callers "$OUT/BlueTool.s" BlueTool.connect-callers 1c2e4
+  callers "$OUT/BlueTool.s" BlueTool.ioctl-callers 1c404
+  callers "$OUT/BTServer.s" BTServer.socket-callers 19fcb4
+  callers "$OUT/BTServer.s" BTServer.connect-callers 19faa4
+}
+
+cmd_stty() {
+  say "reading UART termios; this OPENS /dev/cu.bluetooth (no writes). BlueTool keeps running."
+  mkdir -p "$OUT/recon"
+  {
+    echo '# stty -a -f /dev/cu.bluetooth'
+    run_t 15 'stty -a -f /dev/cu.bluetooth 2>&1'
+    echo '# stty -g -f /dev/cu.bluetooth'
+    run_t 15 'stty -g -f /dev/cu.bluetooth 2>&1'
+    echo '# stty -a < /dev/cu.bluetooth'
+    run_t 15 'stty -a < /dev/cu.bluetooth 2>&1'
+  } 2>&1 | tee "$OUT/recon/13-stty.txt"
+}
+
+cmd_extract() {
+  [ -f "$BLUETOOL" ] || { say "missing $BLUETOOL"; return 1; }
+  mkdir -p "$OUT"
+  "$PY" "$HERE/tools/analyze_bluetool.py" --bluetool "$BLUETOOL" --btserver "$BTSERVER" --out "$OUT"
+}
+
+step="${1:-}"
+case "$step" in
+  ping)    cmd_ping ;;
+  verify)  cmd_verify ;;
+  backup)  cmd_backup ;;
+  recon)   cmd_recon ;;
+  recon2)  cmd_recon2 ;;
+  disasm)  cmd_disasm ;;
+  probe)   cmd_probe ;;
+  hci)     cmd_hci ;;
+  bluetool) cmd_bluetool ;;
+  extract) cmd_extract ;;
+  stty)    cmd_stty ;;
+  all)     cmd_ping && cmd_verify && cmd_backup && cmd_recon && cmd_extract ;;
+  *) sed -n '2,23p' "$0"; exit 1 ;;
+esac
