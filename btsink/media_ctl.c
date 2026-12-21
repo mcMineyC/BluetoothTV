@@ -133,6 +133,15 @@ static void copy_value(char * dst, size_t cap, const uint8_t * v, uint16_t len)
     dst[len] = 0;
 }
 
+// GetElementAttributes with an explicit id list. The Mac ignores the "all attributes" form (count 0) that
+// avrcp_controller_get_now_playing_info() sends: no response, not even a reject (log 2026-12-21).
+static void request_info(void)
+{
+    static avrcp_media_attribute_id_t ids[] = { AVRCP_MEDIA_ATTR_TITLE, AVRCP_MEDIA_ATTR_ARTIST, AVRCP_MEDIA_ATTR_ALBUM,
+        AVRCP_MEDIA_ATTR_TRACK, AVRCP_MEDIA_ATTR_TOTAL_NUM_ITEMS, AVRCP_MEDIA_ATTR_GENRE, AVRCP_MEDIA_ATTR_SONG_LENGTH_MS };
+    if (avrcp_cid) avrcp_controller_get_element_attributes(avrcp_cid, sizeof ids / sizeof ids[0], ids);
+}
+
 // ---- position polling: GetPlayStatus every 1 s while playing (works even if the peer lacks POS_CHANGED) ----
 
 static void poll_handler(btstack_timer_source_t * ts)
@@ -168,7 +177,7 @@ static void run_command(char * c)
         st = avrcp_target_volume_changed(avrcp_cid, (uint8_t) v);   // tell the phone so its slider follows
         write_state();
     } else if (!strcmp(c, "refresh")) {
-        if (avrcp_cid) { avrcp_controller_get_now_playing_info(avrcp_cid); avrcp_controller_get_play_status(avrcp_cid); }
+        if (avrcp_cid) { request_info(); avrcp_controller_get_play_status(avrcp_cid); }
         write_state();
     } else {
         printf("[ctl] unknown command '%s'\n", c);
@@ -289,7 +298,7 @@ static void controller_handler(uint8_t packet_type, uint16_t channel, uint8_t * 
         avrcp_controller_enable_notification(avrcp_cid, AVRCP_NOTIFICATION_EVENT_NOW_PLAYING_CONTENT_CHANGED);
         if (supported_events & (1u << AVRCP_NOTIFICATION_EVENT_PLAYBACK_POS_CHANGED))
             avrcp_controller_enable_notification(avrcp_cid, AVRCP_NOTIFICATION_EVENT_PLAYBACK_POS_CHANGED);
-        avrcp_controller_get_now_playing_info(avrcp_cid);
+        request_info();
         avrcp_controller_get_play_status(avrcp_cid);
         changed = 0;
         break;
@@ -306,7 +315,7 @@ static void controller_handler(uint8_t packet_type, uint16_t channel, uint8_t * 
     case AVRCP_SUBEVENT_NOTIFICATION_NOW_PLAYING_CONTENT_CHANGED:
         printf("[avrcp] track changed\n");
         clear_track();
-        avrcp_controller_get_now_playing_info(avrcp_cid);
+        request_info();
         avrcp_controller_get_play_status(avrcp_cid);
         break;
     case AVRCP_SUBEVENT_PLAY_STATUS:
