@@ -8,6 +8,8 @@
  *
  * env: BTSINK_NAME     local name (default "Apple TV (BT sink)")
  *      BTSINK_SCAN=0   do not run our own inquiry loop (stay passive)
+ *      BTSINK_UNTIL_REQUEST=1  passive, run until an incoming connection request, then exit 15 s later
+ *                              (argv[1] = safety cap, default 600 s; BTSINK_SCAN=1 re-enables scanning)
  *      BTSINK_HCIDUMP=1  dump every HCI packet to stdout
  *      BTSINK_BAUD     UART baud (default 3000000)
  *
@@ -60,6 +62,9 @@ static int     name_index = -1;
 
 static btstack_packet_callback_registration_t hci_event_callback_registration;
 static btstack_timer_source_t                 quit_timer;
+static btstack_timer_source_t                 grace_timer;
+static int                                    until_request;
+static int                                    grace_armed;
 static const char *                           local_name = "Apple TV (BT sink)";
 
 static hci_transport_config_uart_t transport_config = {
@@ -70,6 +75,8 @@ static hci_transport_config_uart_t transport_config = {
     .flowcontrol   = BTSTACK_UART_FLOWCONTROL_ON,
     .parity        = BTSTACK_UART_PARITY_OFF,
 };
+
+static void quit_handler(btstack_timer_source_t * ts);
 
 static found_t * find_dev(const bd_addr_t addr)
 {
@@ -181,6 +188,14 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t * pack
         bd_addr_t addr;
         hci_event_connection_request_get_bd_addr(packet, addr);
         printf("[conn] incoming request from %s cod=0x%06x\n", bd_addr_to_str(addr), (unsigned) hci_event_connection_request_get_class_of_device(packet));
+        if (until_request && !grace_armed) {
+            // got what we waited for; linger so the rest of the attempt (pairing, SDP) shows in the log, then exit
+            grace_armed = 1;
+            printf("[conn] request seen, exiting in 15 s\n");
+            btstack_run_loop_set_timer_handler(&grace_timer, &quit_handler);
+            btstack_run_loop_set_timer(&grace_timer, 15000);
+            btstack_run_loop_add_timer(&grace_timer);
+        }
         break;
     }
     case HCI_EVENT_CONNECTION_COMPLETE: {
@@ -221,6 +236,13 @@ int main(int argc, const char * argv[])
     const char * e;
     if ((e = getenv("BTSINK_NAME")) && *e) local_name = e;
     if ((e = getenv("BTSINK_SCAN")) && *e == '0') scan_enabled = 0;
+    if ((e = getenv("BTSINK_UNTIL_REQUEST")) && *e == '1') {
+        // stay passive (own inquiry hurts discoverability) and wait for someone to connect; argv[1] is the safety cap
+        until_request = 1;
+        scan_enabled = 0;
+        if (argc <= 1) seconds = 600;
+    }
+    if ((e = getenv("BTSINK_SCAN")) && *e == '1') scan_enabled = 1;
     if ((e = getenv("BTSINK_BAUD")) && atoi(e) > 0) transport_config.baudrate_init = (uint32_t) atoi(e);
     setvbuf(stdout, NULL, _IOLBF, 0);
 

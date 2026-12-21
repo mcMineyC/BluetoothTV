@@ -23,8 +23,8 @@ Status legend: `TODO` not started, `CODE` written but never run on the box, `HOS
 | # | Stage | Status | Exit criterion |
 |---|---|---|---|
 | S0 | HCI transport recipe + `bt.sh link` | DEVICE-OK | 6/6 read-only HCI commands answered (HANDOFF 4b) |
-| S1 | BTstack vendored, ctl UART driver, build toolchain | HOST-OK | `bash bt.sh btsink-build` produces `out/bin/btsink` for armv7 (host x86 Linux build + link already passes; armv7/iOS SDK build not yet run) |
-| S2 | Scanning and being discoverable | CODE | see below |
+| S1 | BTstack vendored, ctl UART driver, build toolchain | DEVICE-OK | armv7 build works (after `ios_compat.h`), BTstack boots HCI over the ctl socket, 60 s session, clean power-off |
+| S2 | Scanning and being discoverable | PARTIAL | scanning DEVICE-OK; discoverable still needs a phone/laptop to confirm (see below) |
 | S3 | Pairing, sink role (phone pairs to us) | TODO | iPhone/Android pairs with "Apple TV", link key persisted |
 | S4 | Pairing, source role (we initiate) | TODO | we bond with a speaker/headset by BD_ADDR |
 | S5 | A2DP sink: SDP, AVDTP, SBC decode to a WAV file | TODO | stream from phone, WAV plays correctly on a PC |
@@ -58,7 +58,14 @@ Test plan (on the box, BTServer unloaded):
 3. Phone: Settings, Bluetooth, "Apple TV (BT sink)" appears in the list. (Pairing will fail until S3, that is fine.)
 4. Own inquiry log lists nearby phones/headphones.
 Exit criterion: (a) phone sees us, (b) we see the phone, (c) clean power-off, no hang.
-Results: _not run yet. Paste the log path here when done (`out/recon/40-btsink.txt`)._
+Results (run 1, `out/recon/40-btsink.txt`, 60 s):
+- DEVICE-OK: BTstack booted on the box (`BTstack up and running on 6C:94:F8:EC:7D:C2`), so `HCI_Reset` and BTstack's init sequence are accepted by the stock firmware.
+- DEVICE-OK: inquiry rounds found 2 to 4 devices each round, `Remote_Name_Request` returned names for most: a Samsung TV, a headset-class device (CoD 0x244404), a MacBook Pro. One device answered `status=4` (page timeout, out of range or not pageable). Not a bug.
+- DEVICE-OK: `time up` then `HCI off, bye`, exit 0. Clean shutdown.
+- Note: `launchctl unload` printed "Could not find specified service" because BTServer was already unloaded by an earlier stage. Harmless.
+- Note: `rssi=0` on every result. The controller is returning inquiry results without RSSI. Cosmetic. Fix later with Write_Inquiry_Mode (RSSI) if range info is wanted.
+- NOT YET CONFIRMED: that others can see us. The log has no `[conn]` lines, so nobody tried to connect. Check: during a run, open Bluetooth settings on a phone/Mac and look for "Apple TV (BT sink)". Try `BTSINK_SCAN=0` too, in case our own inquiry loop hurts discoverability (a radio can't inquire and inquiry-scan at the same instant).
+S2 closes when a second device is seen to list us, or a `[conn] incoming request` appears.
 
 ### S3. Pairing as a sink (TODO)
 Plan: SSP enabled, IO capability `NoInputNoOutput` (just works), bondable, auto-accept, link keys in a TLV file under `/var/mobile/bt/`. Handle `HCI_EVENT_PIN_CODE_REQUEST` for legacy devices (reply `0000`). Verify the key survives a daemon restart.
@@ -78,4 +85,5 @@ Plan: port `example/a2dp_sink_demo.c` (SDP A2DP sink record, SBC codec capabilit
 - (start) Read HANDOFF.md. Cloned BTstack `8084741` in a scratch sandbox to study `btstack_uart_t` and the POSIX port. Chose D1/D2. Wrote S1/S2 code (not yet run).
 - Host-compiled and linked btsink against BTstack (fixed: `btstack.h` pulls in SBC encoder headers, replaced with `bluetooth.h`/`gap.h`; added `ad_parser.c`; dropped `btstack_crypto.c`, BLE-only). Added `bt.sh` stages `btstack-fetch`, `btsink-build`, `btsink`, and `btsink/sources.txt`.
 - First real armv7 build (user): only failure was `btstack_run_loop_posix.c`, `clock_gettime`/`CLOCK_MONOTONIC` missing in the iOS 9.3 SDK (iOS 10+ API). Fix: `btsink/ios_compat.h` (mach_absolute_time shim), force-included via `-include` in `btsink-build` only. All other BTstack files and our two compiled clean on armv7. Rebuild not yet confirmed.
+- Run 1 result: scan DEVICE-OK, see S2 results. Added `BTSINK_UNTIL_REQUEST=1` mode: passive (no own inquiry), runs until the first `HCI_EVENT_CONNECTION_REQUEST` (cap 600 s), then lingers 15 s so the pairing attempt is logged, then powers off. `bt.sh btsink` also `killall btsink` before start. Host-compiled OK, not yet run.
 - **Next action for the user:** `bash bt.sh btsink-build` (needs `$JFTV` SDK + network for the clone), then `bash bt.sh btsink` with the box reachable. Paste/commit `out/recon/40-btsink.txt`, then I update S2 with results. While BT is unloaded, also consider S7a (tone test).

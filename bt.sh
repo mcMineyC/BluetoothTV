@@ -21,7 +21,8 @@
 #   btstack-fetch  clone BTstack (pinned) into vendor/btstack
 #   btsink-build   cross-compile btsink (BTstack + btsink/*.c) -> out/bin/btsink
 #   btsink    UNLOADS BTServer (left unloaded); runs btsink: discoverable + inquiry scan (S2).
-#             env BTSINK_SECS (60), BTSINK_NAME, BTSINK_SCAN=0, BTSINK_HCIDUMP=1. -> out/recon/40-btsink.txt
+#             env BTSINK_SECS (60; 600 with UNTIL_REQUEST), BTSINK_NAME, BTSINK_SCAN=0|1, BTSINK_HCIDUMP=1,
+#             BTSINK_UNTIL_REQUEST=1 (passive, wait for an incoming connection request, exit 15 s after). -> out/recon/40-btsink.txt
 #   stty      read UART termios (opt-in: first step that opens the BT UART)
 #   all       ping verify backup recon extract   (NOT stty)
 #
@@ -354,9 +355,10 @@ cmd_btsink() {
   cmd_btsink_build && push_tool btsink || return 1
   mkdir -p "$OUT/recon"
   local secs="${BTSINK_SECS:-60}"
+  [ "${BTSINK_UNTIL_REQUEST:-0}" = 1 ] && secs="${BTSINK_SECS:-600}"
   run_t $((secs + 40)) "P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
-launchctl unload \$P 2>&1; sleep 2
-BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN='${BTSINK_SCAN:-1}' BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' /var/mobile/bt/btsink $secs 2>&1
+launchctl unload \$P 2>&1; killall btsink 2>/dev/null; sleep 2
+BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN='${BTSINK_SCAN:-}' BTSINK_UNTIL_REQUEST='${BTSINK_UNTIL_REQUEST:-0}' BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' /var/mobile/bt/btsink $secs 2>&1
 echo \"== exit \$? (BTServer left unloaded)\"" | tee "$OUT/recon/40-btsink.txt"
   reload_hint
 }
