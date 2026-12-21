@@ -52,7 +52,7 @@ case "${1:-}" in
     checkout
     git -C "$DIR" pull -q --ff-only
     # --update: a newer local file wins; push it afterwards
-    rsync -a --update --exclude=.git --exclude=/README.md "$DIR/" "$HERE/"
+    rsync -a --update --exclude=.git --exclude=/README.md --exclude=/.gitattributes "$DIR/" "$HERE/"
     say "up to date with $REPO"
     ;;
   push)
