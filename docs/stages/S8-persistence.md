@@ -8,6 +8,7 @@
 | btsink starts at boot (launchd, KeepAlive) | DEVICE-OK | `com.bluetoothtv.btsink` running after both reboots |
 | Cold boot: chip needs a power cycle + firmware patch | DEVICE-OK | first seen with BlueTool (reboot 1: HCI_Reset unanswered until `BlueTool -F boot`). **Now done by btsink itself** (`chip_boot.c`, no BlueTool): cold reboot 4, up on the first start, boot 3.06 s |
 | Audio with btsink's own chip boot | DEVICE-OK | 1900 packets, 0 underruns, max gap 56 ms |
+| Firmware auto-detect (module-instance + vendor-id) | DEVICE-OK | warm start and cold reboot 5: "monopoly"/"usi" → Monopoly OS blob, first start |
 | Audio after a cold boot | DEVICE-OK | 1929 packets, 0 underruns, max gap 124 ms |
 | AudioSession from launchd | DEVICE-OK | `session init 0, category 0, active 0` at boot; retried per stream if it ever fails |
 | Revert (`make -C app uninstall-service`) and back | DEVICE-OK | BTServer + `BlueTool -R` came back; `install-service` took over again without a reboot |
@@ -26,7 +27,10 @@
   7. `0xFC01` Write_BD_ADDR from the device tree (`IOServiceNameMatching("bluetooth")`, IODeviceTree `local-mac-address`, like BlueTool's `bcm -A`).
   8. `0xFC27` Set_Sleep_Mode with BlueTool's 12 parameter bytes.
 
-  BlueTool also sets the local name "Apple-TV"; BTstack sets ours instead. The HCD is BlueTool's embedded blob 26 (`btsink/firmware/bcm4334_appletv3.hcd`, 73221 bytes, SHA-1 `7bf75ae8…`). All 436 traced records match it in length and logged bytes; no other blob does. `bt.sh` compiles it into the binary (`xxd -i`). A boot takes ~3 s. If it fails, btsink exits with status 4 and launchd retries.
+  BlueTool also sets the local name "Apple-TV"; BTstack sets ours instead. A boot takes ~3 s. If it fails, btsink exits with status 4 and launchd retries.
+- **Firmware is auto-detected.** `tools/hcd_table.py` links all 55 unique blobs from `out/hcd/` into btsink (`.incbin`, 3.5 MB). Each blob describes itself, for example "BCM4334B1 37.4 MHz Monopoly OS". At boot, btsink reads the Wi-Fi driver's (`AppleBCMWLANCore`, else the HSIC/SDIO bus interface) `module-instance` ("monopoly") and `vendor-id` ("USI"). It takes the blob whose description names that module, and that vendor when the module has several blobs. The ROM's LMP subversion is checked against the chip named in the description (known: `0x410D` = BCM4334B1). `BTSINK_HCD=<file>` overrides the choice. On this unit it picks blob 26 (73221 bytes, SHA-1 `7bf75ae8…`), which is the blob the trace showed BlueTool loading: all 436 records match.
+- How BlueTool itself chooses: the chip from Read_Local_Version (the only query before the download). The board from the 20-byte `IODeviceTree:/product` `product-id`, printed as 40 hex digits: here `7169b72cbedc…`, exactly a key in its table next to the Monopoly USI file. The vendor from the Wi-Fi driver's `vendor-id`. Strings and values are confirmed; the comparison code was not disassembled. btsink skips the `product-id` table: its key-to-file mapping cannot be rebuilt reliably from the strings.
+- Offline check of the matcher over every module × vendor in the set: one blob each, except BCM4350 (iPhone 6) Riesling/Zinfandel ST/STC variants. Those fail with a list of candidates.
 - If HCI is still not up 20 s after the boot, btsink exits with status 3 (watchdog), and launchd restarts it.
 - **`launchctl unload -w` does not work for this on iOS 8**: on a job that is already unloaded it prints "Could not find specified service" and stores nothing. `launchctl disable system/com.apple.BTServer` stores it (`/private/var/db/com.apple.xpc.launchd/disabled.plist`). `uninstall-service` runs `launchctl enable` + `load`.
 - `bash bt.sh btsink-start` / `btsink-stop` notice the installed job and go through `launchctl` instead of starting a second copy. `BTSINK_*` environment overrides do not apply to the launchd job; edit the script for that.
@@ -43,7 +47,7 @@ sh tools/atv.sh 192.168.1.67 'launchctl list | grep -E "btsink|BTServer"; launch
 ## Open
 
 - After `uninstall-service` and then `install-service` without a reboot, BTServer's `BlueTool -R` kept running next to btsink. HCI worked; a reboot clears it. (The service script now kills BlueTool at start.)
-- The firmware blob is specific to this unit's chip/module (BCM4334, ROM LMP subversion 0x410D). Another Apple TV 3 revision may need a different blob from BlueTool's table.
+- Only this unit's module (monopoly/USI) has been booted for real. Other modules are covered by the matcher, but not tested on hardware. The ROM-to-chip check knows one value (0x410D); others pass unchecked.
 - Chip sleep / power draw: we hold `/dev/btwake` all the time. Not measured.
 - Auto-reconnect to the last source at boot: not done (phones normally reconnect to a known sink).
 

@@ -49,6 +49,7 @@ Moved here from the old `A2DP_SINK_PROGRESS.md` on 2026-12-21. Newest entries at
 - Connect/pair now cancel the pending remote-name request too (the inquiry cancel was already immediate).
 - BTVBridge polling replaced by a push socket (`btsink.sock`, `state_sock.c`): snapshot on connect, one JSON line per change, commands back. Checked: scan lease, discoverable commands, connect, daemon restart and reconnect in ~1 s.
 - BlueTool removed from the chip bring-up: traced `BlueTool -F boot` (`out/recon/60-bluetool-boot-trace.txt`), found power = holding `/dev/btpoweroff` open, matched the HCD to blob 26, reimplemented in `btsink/chip_boot.c`. Warm start and cold reboot both came up on the first try (~3 s boot); audio 0 underruns.
+- Firmware auto-detect: BlueTool keys its table by `IODeviceTree:/product` `product-id` (this unit `7169b72c…` = Monopoly entry) plus the Wi-Fi driver's `vendor-id`. btsink now links all 55 blobs and chooses by the Wi-Fi driver's `module-instance` + `vendor-id` against each blob's own description. Tested warm and with a cold reboot.
 - S8 done: launchd job + `launchctl disable system/com.apple.BTServer` (`unload -w` stores nothing on iOS 8 when the job is already unloaded). Cold boot needs `BlueTool -F boot`: found by the new 20 s HCI watchdog on the first reboot, then run on the first start of every boot. Two reboots OK; uninstall/reinstall round trip OK.
 
 

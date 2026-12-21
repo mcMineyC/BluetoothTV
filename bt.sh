@@ -345,11 +345,11 @@ cmd_btsink_build() {
     # shellcheck disable=SC2086
     clang $CF -c "$HERE/btsink/$f.c" -o "$obj/$f.o" || rc=1; objs="$objs $obj/$f.o"
   done
-  # firmware patch for the chip (chip_boot.c), compiled in so the daemon needs no file on the box
-  { echo "const unsigned char chip_hcd[] = {"; xxd -i < "$HERE/btsink/firmware/bcm4334_appletv3.hcd"; echo "};"
-    echo "const unsigned int chip_hcd_len = sizeof chip_hcd;"; } > "$obj/chip_hcd.c"
+  # firmware set for the chip (chip_boot.c picks one at run time): every unique blob from out/hcd, linked in
+  "$PY" "$HERE/tools/hcd_table.py" "$OUT/hcd" "$obj/chip_fw_data.s" "$obj/chip_fw.c" || rc=1
+  clang -target armv7-apple-ios8.0 -isysroot "$SDK" -c "$obj/chip_fw_data.s" -o "$obj/chip_fw_data.o" || rc=1
   # shellcheck disable=SC2086
-  clang $CF -c "$obj/chip_hcd.c" -o "$obj/chip_hcd.o" || rc=1; objs="$objs $obj/chip_hcd.o"
+  clang $CF -c "$obj/chip_fw.c" -o "$obj/chip_fw.o" || rc=1; objs="$objs $obj/chip_fw_data.o $obj/chip_fw.o"
   [ "$rc" = 0 ] || { say "compile errors above"; return 1; }
   # shellcheck disable=SC2086
   clang -target armv7-apple-ios8.0 -isysroot "$SDK" $objs -o "$OUT/bin/btsink" -Wl,-w -Wl,-undefined,dynamic_lookup -framework AudioToolbox -framework CoreFoundation -framework IOKit || return 1
