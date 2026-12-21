@@ -21,6 +21,7 @@ void        device_ctl_setup(const char * state_dir, const char * default_name);
 void        device_ctl_working(void);                     // HCI_STATE_WORKING: bonded list, apply power/scan settings
 int         device_ctl_command(char * line);              // 1 if the command was ours
 void        device_ctl_a2dp_signalling(bd_addr_t addr, uint8_t status);   // from a2dp.c, both directions
+void        device_ctl_streaming(int on);                 // from a2dp.c: stream started (1) / suspended, stopped, released (0)
 void        device_ctl_scan_forever(void);                // BTSINK_SCAN=1: scan without a lease (tests)
 void        device_ctl_shutdown(void);
 const char *device_ctl_local_name(void);

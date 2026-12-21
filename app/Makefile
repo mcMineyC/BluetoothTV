@@ -2,13 +2,16 @@
 # (after a clone: git submodule update --init, then make sdk once).
 #
 #   make                     build/BluetoothTV.frappliance and build/BluetoothTVHook.dylib
-#   make install IP=...      copy the appliance to the Apple TV and restart its UI
+#   make install IP=...      everything, persistent across reboots: btsink as a launchd service in place of Apple's
+#                            BTServer (install-service), the appliance, and the Settings hook (install-hook)
+#   make install-service IP=...   btsink + launchd job com.bluetoothtv.btsink; BTServer disabled (launchctl disable)
+#   make uninstall-service IP=... back to Apple's stack: our job removed, BTServer enabled and loaded again
 #   make install-hook IP=... copy the MobileSubstrate tweak (Settings > Bluetooth opens this app) and restart the UI
 #   make uninstall-hook IP=...
 #   make log IP=...          follow the app log (/var/mobile/Library/Logs/BluetoothTV.log)
 #   make icon                regenerate Resources/AppIcon.png (needs swift)
 #
-# Needs btsink running on the box (bash bt.sh btsink-start); the app only reads /var/mobile/bt.
+# The app only reads /var/mobile/bt; btsink (installed by install-service) does the Bluetooth work.
 
 NAME   := BluetoothTV
 FRKIT  ?= ../FRKit
@@ -48,4 +51,29 @@ install-hook: $(HOOK)
 uninstall-hook:
 	$(ATV) $(IP) 'rm -f $(HOOK_DEST)/BluetoothTVHook.dylib $(HOOK_DEST)/BluetoothTVHook.plist; killall AppleTV; echo hook removed'
 
-.PHONY: icon install-hook uninstall-hook
+# S8: btsink at boot instead of BTServer. bt.sh builds the daemon (BT_NOCOMMIT: no auto-commit from make).
+BTSINK    := ../out/bin/btsink
+SVC       := ../service
+BT_PLIST  := /System/Library/LaunchDaemons/com.apple.BTServer.plist
+OUR_PLIST := /Library/LaunchDaemons/com.bluetoothtv.btsink.plist
+
+btsink:
+	cd .. && BT_NOCOMMIT=1 HCI_YES=1 bash bt.sh btsink-build
+
+install: install-service install-hook
+
+install-service: btsink
+	$(ATV) $(IP) 'launchctl unload $(OUR_PLIST) 2>/dev/null; killall -TERM btsink 2>/dev/null; sleep 2; mkdir -p /var/mobile/bt; rm -f /var/mobile/bt/btsink'
+	cat $(BTSINK) | $(ATV) $(IP) 'cat > /var/mobile/bt/btsink && chmod 755 /var/mobile/bt/btsink'
+	cat $(SVC)/btsink-service.sh | $(ATV) $(IP) 'cat > /var/mobile/bt/btsink-service.sh && chmod 755 /var/mobile/bt/btsink-service.sh'
+	cat $(SVC)/com.bluetoothtv.btsink.plist | $(ATV) $(IP) 'cat > $(OUR_PLIST) && chown root:wheel $(OUR_PLIST) && chmod 644 $(OUR_PLIST)'
+	@# iOS 8 launchd: "unload -w" stores nothing when the job is already unloaded; "disable" always does.
+	$(ATV) $(IP) 'launchctl disable system/com.apple.BTServer; launchctl unload $(BT_PLIST) 2>/dev/null; killall BTServer 2>/dev/null; sleep 1; \
+	  launchctl enable system/com.bluetoothtv.btsink; launchctl load -w $(OUR_PLIST); sleep 4; \
+	  launchctl print-disabled system | grep -E "BTServer\"|btsink"; launchctl list | grep -E "btsink|BTServer$$"; tail -3 /var/mobile/bt/btsink.log'
+
+uninstall-service:
+	$(ATV) $(IP) 'launchctl unload -w $(OUR_PLIST); rm -f $(OUR_PLIST); launchctl enable system/com.apple.BTServer; \
+	  launchctl load $(BT_PLIST); sleep 2; launchctl list | grep -E "btsink|BTServer$$"; echo "Apple Bluetooth stack back"'
+
+.PHONY: icon install-hook uninstall-hook btsink install-service uninstall-service

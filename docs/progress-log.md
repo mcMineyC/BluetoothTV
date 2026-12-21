@@ -44,6 +44,10 @@ Moved here from the old `A2DP_SINK_PROGRESS.md` on 2026-12-21. Newest entries at
 - The stock Settings look moved from `app/src/BTVStyle.m` into FRKit (`useSettingsLook`, `FRKStyleFocus`, `FRKList`, `FRKListScreen`), and FRKit became the git submodule `FRKit/` instead of the sibling checkout. Builds; not yet installed on the box.
 - Connect from the TV to the idle Mac: the first page fails 0x08 about half the time, even with no inquiry running; the second works. Outgoing operations now wait for inquiry/name requests to end, plus one automatic retry.
 - Now Playing open on `playing` and close on `connected: false` checked with a hand-written `nowplaying.json`. Real phone pairing and metadata are still untested.
+- User asked: test glitches while scanning, make `make install` persistent, end the scan early for connections.
+- Glitch test (Mac → TV, test tone, Mac output switched with a CoreAudio helper and restored): scanning = ~11 underruns per 100 packets, gaps up to 1.3 s; no scan = 0. Scan now pauses while streaming; adaptive jitter cushion 150–350 ms. Residual: 5 underruns in 90 s from 270–670 ms gaps on the Mac side.
+- Connect/pair now cancel the pending remote-name request too (the inquiry cancel was already immediate).
+- S8 done: launchd job + `launchctl disable system/com.apple.BTServer` (`unload -w` stores nothing on iOS 8 when the job is already unloaded). Cold boot needs `BlueTool -F boot`: found by the new 20 s HCI watchdog on the first reboot, then run on the first start of every boot. Two reboots OK; uninstall/reinstall round trip OK.
 
 
 Back to the index: [`HANDOFF.md`](../HANDOFF.md).

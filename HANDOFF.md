@@ -12,7 +12,7 @@ Tags: **[device]** observed on the box, **[disasm]** from `otool`, **[inference]
 - Apple's BTServer is **unloaded** (left unloaded by every stage; reload command in section 5). `btsink` owns the BT controller.
 - AVRCP works for transport control (pause from the box paused Spotify on the Mac), status and absolute volume. **Track metadata does not come from a Mac**; a phone test is next.
 - **UI (S10, S11):** the `BluetoothTV` appliance (FRKit) manages btsink: Bluetooth on/off, Discoverable on/off, name, device list with scan-on-view, connect/disconnect/forget, pairing that needs approval on the TV (code shown), and a Now Playing screen that opens on play and closes on disconnect. **Settings > General > Bluetooth opens it** through a one-method MobileSubstrate hook. Installed on the box; flows that need a phone are untested.
-- Not persistent yet: a reboot brings BTServer back and `btsink` is not started.
+- **Persistent (S8):** `make -C app install` installs btsink as a launchd job (`com.bluetoothtv.btsink`) and disables BTServer. Survives cold reboots (tested twice); `make -C app uninstall-service` gives Apple's stack back.
 - `btsink` was left running on the box in service mode (`btsink 0`, no HCI dump) at the end of the 2026-12-21 session, with the appliance and the hook installed and the FRKit debug flag on (`/var/mobile/Library/Caches/bluetoothtvdebug`). Stop it with `bash bt.sh btsink-stop`.
 
 ## 2. Stages
@@ -27,7 +27,7 @@ Tags: **[device]** observed on the box, **[disasm]** from `otool`, **[inference]
 | S5 | A2DP sink: SDP, AVDTP, media packets, SBC decode | DEVICE-OK (WAV compare open) | [S5-a2dp-sink-decode](docs/stages/S5-a2dp-sink-decode.md) |
 | S6 | AVRCP: metadata channel (`nowplaying.json`), commands (`btsink.cmd`), volume | partly DEVICE-OK; metadata needs a phone; artwork TODO | [S6-avrcp-metadata](docs/stages/S6-avrcp-metadata.md) |
 | S7 | Audio out via AudioQueue (S7a tone, S7b A2DP PCM) | DEVICE-OK; soak test + drift tuning open | [S7-audio-output](docs/stages/S7-audio-output.md) |
-| S8 | Persistence: launchd, BTServer disabled, cold boot | TODO | [S8-persistence](docs/stages/S8-persistence.md) |
+| S8 | Persistence: launchd, BTServer disabled, cold boot | DEVICE-OK | [S8-persistence](docs/stages/S8-persistence.md) |
 | S9 | UI: native BT menu vs custom appliance | ANALYSIS done: custom appliance + Settings hook (built in S11) | [S9-ui-integration](docs/stages/S9-ui-integration.md) |
 | S10 | Device control in btsink: power, discoverable, scan lease, pair/connect/forget, pairing approval, `bluetooth.json` | DEVICE-OK; pairing approval needs a phone | [S10-device-control](docs/stages/S10-device-control.md) |
 | S11 | `BluetoothTV.frappliance` (FRKit) + Settings > Bluetooth hook + Now Playing auto open/close | DEVICE-OK; phone flows untested | [S11-bluetoothtv-app](docs/stages/S11-bluetoothtv-app.md) |
@@ -38,7 +38,7 @@ Tags: **[device]** observed on the box, **[disasm]** from `otool`, **[inference]
 2. **Soak test (S7).** One hour of music: count `underruns` and `drops` in `[audio] buffered ...` lines. If drift cuts are frequent, replace the cut with BTstack's sample-rate compensation + resampler.
 3. **Artwork (S6).** AVRCP cover art over OBEX/BIP; plan in the S6 doc. After step 1 passes.
 4. **0x08 on the first connect to an idle Mac (S10).** One retry hides it; find the cause (role switch, coexistence) with an HCI dump of a failing attempt.
-5. **Persistence (S8).** `launchctl unload -w` BTServer, a launchd plist for `btsink 0`, cold-boot test.
+5. **Long-session test (S7, S8):** hours of playback, chip sleep, Wi-Fi load.
 6. Optional: AAC codec (S5), `BTSINK_PAIR` test (S4), lip-sync/latency work (S7).
 
 Fallbacks if the box route ever dead-ends: a Raspberry Pi Zero 2 W with BlueALSA/PipeWire, a cheap A2DP receiver into the amp, or AirPlay only.
@@ -52,7 +52,8 @@ bash bt.sh btsink-log              # log tail + nowplaying.json
 sh tools/atv.sh 192.168.1.67 'echo toggle > /var/mobile/bt/btsink.cmd'   # play/pause on the source
 bash bt.sh btsink-stop             # SIGTERM, clean HCI power-off
 bash bt.sh tone 5 440              # CoreAudio sanity check, no Bluetooth
-make -C app install install-hook IP=192.168.1.67   # the UI (S11): appliance + Settings > Bluetooth hook
+make -C app install IP=192.168.1.67             # everything, persistent: btsink service (BTServer disabled), appliance, Settings hook
+make -C app uninstall-service IP=192.168.1.67   # Apple's Bluetooth stack back
 ```
 All stages, env vars and the git auto-commit behaviour: `docs/tooling.md`. The box is `root@192.168.1.67` (password `alpine`, old OpenSSH handled by `tools/atv.sh`).
 
@@ -70,11 +71,11 @@ sh tools/atv.sh 192.168.1.67 'rm -f /var/mobile/bt/btsink_*.tlv'
 # clean up pushed tools, logs, state
 sh tools/atv.sh 192.168.1.67 'rm -rf /var/mobile/bt'
 ```
-A power cycle brings BTServer back (the unload is not persistent). IR remote and SSH are unaffected by any of this.
+With the S8 service installed, BTServer stays disabled across power cycles and `killall btsink` only restarts it (KeepAlive). Use `make -C app uninstall-service` to go back. Without the service, a power cycle brings BTServer back. IR remote and SSH are unaffected by any of this.
 
 ## 6. Known limitations and risks
 
-1. **Not persistent** (S8). Reboot = BTServer back, `btsink` gone.
+1. **Scanning and streaming share the radio** (S10). One inquiry round blocks media packets for up to ~1 s. So the scan pauses while audio plays. The UI shows "Paused" under Other Devices.
 2. **The stock Bluetooth screen has no backend** while `btsink` runs (it talks to BTServer over XPC, S9). The S11 hook sends Settings > Bluetooth to our app instead; without the hook the stock screen shows nothing useful. Bluetooth keyboards paired through Apple's stack stop working.
 3. **Metadata from Macs: none** (S6). Phones untested.
 4. **Pairing approval is local-only security**: any process on the box can write `pair-accept` into the FIFO (mode 0666).

@@ -55,7 +55,7 @@ New stages added for S5b to S7 (2026-12-21):
 | Stage | What it does | BTServer | Output |
 |---|---|---|---|
 | `tone [secs] [hz]` | S7a: build `tools/tone.c`, play a sine through an AudioQueue, print the AudioSession route. No Bluetooth | untouched | `out/recon/50-tone.txt` |
-| `btsink-start` | build, push, **unload BTServer (left unloaded)**, start `btsink 0` (service mode, no time limit) in the background with `nohup`. Log `/var/mobile/bt/btsink.log` | **left unloaded** | box log |
+| `btsink-start` | build, push, **unload BTServer (left unloaded)**, start `btsink 0` (service mode, no time limit) in the background with `nohup`. Log `/var/mobile/bt/btsink.log`. With the S8 launchd job installed: push and restart through `launchctl` instead | **left unloaded** | box log |
 | `btsink-stop` | `killall -TERM btsink` (clean HCI power-off), prints the log tail. Not committed | n/a | stdout |
 | `btsink-log` | log tail (`LINES_N`, default 80) + `/var/mobile/bt/nowplaying.json`. Not committed | n/a | stdout |
 
@@ -85,7 +85,7 @@ New `btsink` variables: `BTSINK_WAV=<path on the box>` (also write the decoded P
 
 ## UI build (S11)
 
-Not a `bt.sh` stage: `make -C app` (targets `install`, `install-hook`, `uninstall-hook`, `log`, `icon`; `IP` defaults to 192.168.1.67, `FRKIT` to `../FRKit`, the submodule). After a clone: `git submodule update --init`, then `make -C app sdk` once. The appliance and the hook are fake-signed with `ldid` like everything else. Files the UI reads and writes on the box: `/var/mobile/bt/{bluetooth.json,nowplaying.json,btsink.cmd}`, `/var/mobile/Library/Preferences/BluetoothTV.plist` (Show Now Playing), `/var/mobile/Library/Logs/BluetoothTV.log`.
+Not a `bt.sh` stage: `make -C app` (targets `install` = `install-service` + `install-hook` + appliance, `uninstall-service`, `uninstall-hook`, `log`, `icon`; `btsink` builds the daemon through `bt.sh` with `BT_NOCOMMIT=1`, which skips the auto-commit; `IP` defaults to 192.168.1.67, `FRKIT` to `../FRKit`, the submodule). After a clone: `git submodule update --init`, then `make -C app sdk` once. The appliance and the hook are fake-signed with `ldid` like everything else. Files the UI reads and writes on the box: `/var/mobile/bt/{bluetooth.json,nowplaying.json,btsink.cmd}`, `/var/mobile/Library/Preferences/BluetoothTV.plist` (Show Now Playing), `/var/mobile/Library/Logs/BluetoothTV.log`.
 
 Note: `bt.sh`'s auto-commit (`git add .`) also picks up whatever is in `app/` at that moment.
 

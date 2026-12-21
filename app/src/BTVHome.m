@@ -103,9 +103,11 @@
         }] withChevron]];
     }
     BOOL scanning = BTVBool(bt, @"scanning");
-    [items addObject:[FRKListItem header:@"Other Devices" value:scanning ? @"Searching…" : nil]];
+    BOOL paused = scanning && BTVBool(bt, @"scan_paused");   // btsink pauses the search while audio plays
+    [items addObject:[FRKListItem header:@"Other Devices" value:paused ? @"Paused" : scanning ? @"Searching…" : nil]];
+    if (paused) [items addObject:[FRKListItem note:@"Paused while audio plays, to avoid dropouts."]];
     NSArray *found = BTVArray(bt, @"found");
-    if (!found.count) [items addObject:[FRKListItem note:scanning ? @"Looking for devices nearby…" : @"No devices found"]];
+    if (!found.count && !paused) [items addObject:[FRKListItem note:scanning ? @"Looking for devices nearby…" : @"No devices found"]];
     for (NSDictionary *d in found) {
         NSString *addr = BTVStr(d, @"address");
         NSString *title = BTVStr(d, @"name").length ? BTVStr(d, @"name") : [@"Unnamed device " stringByAppendingString:addr];

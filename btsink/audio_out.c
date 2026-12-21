@@ -6,7 +6,8 @@
  * hardware 48 kHz 2 ch. The AudioQueue resamples 44.1 kHz itself.
  *
  * Clock drift: the source's clock (it paces the A2DP packets) and the DAC's clock differ slightly, so the ring
- * fill level wanders. Crude control: underrun plays silence and re-primes; above HIGH_MS we drop down to TARGET_MS.
+ * fill level wanders. Crude control: underrun plays silence and re-primes; above cushion + HIGH_ABOVE_MS we drop down to the cushion
+ * (prime_ms: 150 ms, +50 ms per underrun up to 350 ms, reset per stream).
  * Each correction is counted and printed by audio_out_report(). No resampling.
  */
 #include <AudioToolbox/AudioToolbox.h>
@@ -21,9 +22,10 @@
 #define NBUF            3
 #define FRAMES_PER_BUF  1024        // ~23 ms at 44.1 kHz
 #define RING_SECONDS    2
-#define PRIME_MS        150         // start the queue once this much audio is buffered
-#define TARGET_MS       150
-#define HIGH_MS         500
+#define PRIME_MS        150         // start the queue once this much audio is buffered (initial value)
+#define PRIME_STEP_MS   50          // each underrun raises the cushion by this much ...
+#define PRIME_MAX_MS    350         // ... up to here. Gaps of ~210 ms between packets were measured even with no scan.
+#define HIGH_ABOVE_MS   350         // drift cut when the buffer is this far above the cushion (was a fixed 500 ms)
 
 static AudioQueueRef queue;
 static AudioQueueBufferRef bufs[NBUF];
@@ -36,6 +38,8 @@ static int16_t * ring;              // interleaved stereo
 static uint32_t ring_frames, rd, fill;
 static uint32_t underruns, drops, dropped_frames;
 static int starving;                // callback ran dry since the last write
+static uint32_t prime_ms = PRIME_MS; // current cushion: start/re-prime level and drift-cut target; reset per stream
+static int session_ok;              // AudioSession initialised and active (may fail at boot, retried per stream)
 
 static uint32_t ms_to_frames(uint32_t ms) { return (uint32_t) ((uint64_t) rate * ms / 1000); }
 
@@ -57,7 +61,7 @@ static void callback(void * user, AudioQueueRef q, AudioQueueBufferRef b)
     (void) user;
     int16_t * dst = (int16_t *) b->mAudioData;
     pthread_mutex_lock(&mu);
-    // after an underrun play silence until PRIME_MS is buffered again (audio_out_write clears starving),
+    // after an underrun play silence until prime_ms is buffered again (audio_out_write clears starving),
     // instead of trickling out each packet as it lands: that rebuilds the jitter cushion
     uint32_t n = 0;
     if (!starving) {
@@ -66,6 +70,7 @@ static void callback(void * user, AudioQueueRef q, AudioQueueBufferRef b)
         if (n < FRAMES_PER_BUF && queue_running) {
             underruns++;
             starving = 1;
+            if (prime_ms < PRIME_MAX_MS) prime_ms += PRIME_STEP_MS;   // jittery link: keep more in hand
         }
     }
     pthread_mutex_unlock(&mu);
@@ -117,9 +122,13 @@ static void start_queue(void)
     printf("[audio] playing\n");
 }
 
-void audio_out_init(void)
+// Started by launchd at boot (S8), btsink can come up before mediaserverd: then the session calls fail.
+// audio_out_start() calls this again until it works.
+static void session_setup(void)
 {
-    OSStatus st = AudioSessionInitialize(NULL, NULL, NULL, NULL);
+    static int initialised;
+    OSStatus st = initialised ? 0 : AudioSessionInitialize(NULL, NULL, NULL, NULL);
+    if (st == 0 || st == kAudioSessionAlreadyInitialized) initialised = 1;
     UInt32 cat = kAudioSessionCategory_MediaPlayback;
     OSStatus st2 = AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof cat, &cat);
     OSStatus st3 = AudioSessionSetActive(true);
@@ -131,6 +140,12 @@ void audio_out_init(void)
         CFRelease(route);
     }
     printf("[audio] session init %d, category %d, active %d, route %s\n", (int) st, (int) st2, (int) st3, name);
+    session_ok = initialised && st2 == 0 && st3 == 0;
+}
+
+void audio_out_init(void)
+{
+    session_setup();
     ring_frames = 48000 * RING_SECONDS;
     ring = calloc(ring_frames, 4);
 }
@@ -138,6 +153,7 @@ void audio_out_init(void)
 void audio_out_start(uint32_t sample_rate)
 {
     audio_out_stop();
+    if (!session_ok) { session_setup(); dispose_queue(); }
     if (!queue || rate != sample_rate) {
         dispose_queue();
         if (sample_rate > 48000) { printf("[audio] rate %u unsupported\n", (unsigned) sample_rate); return; }
@@ -146,6 +162,7 @@ void audio_out_start(uint32_t sample_rate)
     }
     pthread_mutex_lock(&mu);
     underruns = drops = dropped_frames = 0;
+    prime_ms = PRIME_MS;
     pthread_mutex_unlock(&mu);
 }
 
@@ -163,13 +180,13 @@ void audio_out_write(const int16_t * pcm, int frames, int channels)
         fill++;
     }
     // drift: source runs faster than the DAC, latency creeps up. Cut back to the target.
-    if (queue_running && fill > ms_to_frames(HIGH_MS)) {
-        uint32_t cut = fill - ms_to_frames(TARGET_MS);
+    if (queue_running && fill > ms_to_frames(prime_ms + HIGH_ABOVE_MS)) {
+        uint32_t cut = fill - ms_to_frames(prime_ms);
         ring_take(NULL, cut);
         drops++;
         dropped_frames += cut;
     }
-    int ready = fill >= ms_to_frames(PRIME_MS);
+    int ready = fill >= ms_to_frames(prime_ms);
     if (starving && ready) starving = 0;
     pthread_mutex_unlock(&mu);
     if (!queue_running && ready) start_queue();
@@ -203,6 +220,6 @@ void audio_out_report(void)
     pthread_mutex_lock(&mu);
     uint32_t f = fill, u = underruns, d = drops, df = dropped_frames;
     pthread_mutex_unlock(&mu);
-    printf("[audio] buffered %u ms, underruns %u, drops %u (%u frames)%s\n", rate ? (unsigned) (f * 1000ull / rate) : 0,
-           (unsigned) u, (unsigned) d, (unsigned) df, queue_running ? "" : ", not playing");
+    printf("[audio] buffered %u ms (cushion %u), underruns %u, drops %u (%u frames)%s\n", rate ? (unsigned) (f * 1000ull / rate) : 0,
+           (unsigned) prime_ms, (unsigned) u, (unsigned) d, (unsigned) df, queue_running ? "" : ", not playing");
 }

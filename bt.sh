@@ -388,21 +388,31 @@ cmd_tone() {
 
 # btsink-start: service mode in the background on the box (nohup, no time limit). Log: /var/mobile/bt/btsink.log.
 # UNLOADS BTServer (left unloaded). btsink-stop sends SIGTERM (clean HCI power-off). btsink-log prints the log tail.
+SVC_PLIST=/Library/LaunchDaemons/com.bluetoothtv.btsink.plist   # S8 service (make -C app install-service)
 cmd_btsink_start() {
-  cmd_btsink_build && push_tool btsink || return 1
+  cmd_btsink_build || return 1
+  # Service installed: launchd owns btsink (KeepAlive). Restart through launchctl, never start a second copy.
+  if run "test -f $SVC_PLIST"; then
+    run "launchctl unload $SVC_PLIST; sleep 2; rm -f /var/mobile/bt/btsink" && push_tool btsink || return 1
+    run "launchctl load $SVC_PLIST; sleep 4; ps ax | grep -v grep | grep btsink; tail -5 /var/mobile/bt/btsink.log"
+    say "btsink runs under launchd (com.bluetoothtv.btsink). BTSINK_* overrides are ignored in this mode."
+    return 0
+  fi
+  push_tool btsink || return 1
   run "launchctl unload $BT_PLIST 2>/dev/null; killall btsink 2>/dev/null; sleep 2
 cd /var/mobile/bt && export BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN=0 BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' BTSINK_WAV='${BTSINK_WAV:-}'
 ( nohup /var/mobile/bt/btsink 0 > /var/mobile/bt/btsink.log 2>&1 < /dev/null & )
 sleep 3; ps ax | grep -v grep | grep btsink; tail -5 /var/mobile/bt/btsink.log"
   reload_hint
 }
-cmd_btsink_stop() { run "killall -TERM btsink 2>/dev/null; sleep 2; ps ax | grep -v grep | grep btsink; tail -3 /var/mobile/bt/btsink.log"; }
+cmd_btsink_stop() { run "test -f $SVC_PLIST && launchctl unload $SVC_PLIST; killall -TERM btsink 2>/dev/null; sleep 2; ps ax | grep -v grep | grep btsink; tail -3 /var/mobile/bt/btsink.log"; }
 cmd_btsink_log() { run "tail -n ${LINES_N:-80} /var/mobile/bt/btsink.log; echo; cat /var/mobile/bt/nowplaying.json 2>/dev/null"; }
 
 # commit_stage <name>: after a stage finishes OK -> git add . && git commit -m "Stage <name> Complete"
 # --allow-empty so every completed run leaves a marker even if outputs are byte-identical.
 # A commit failure (e.g. no git user configured) is reported but never fails the stage.
 commit_stage() {
+  [ "${BT_NOCOMMIT:-0}" = 1 ] && return 0   # set by app/Makefile (make install builds btsink through this script)
   command -v git >/dev/null 2>&1 || { say "git not found, skipping commit"; return 0; }
   (
     cd "$HERE" || exit 0

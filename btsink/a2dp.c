@@ -17,6 +17,7 @@
 #include "bluetooth.h"
 #include "btstack_defines.h"
 #include "btstack_event.h"
+#include "btstack_run_loop.h"
 #include "btstack_util.h"
 #include "classic/a2dp_sink.h"
 #include "classic/avdtp.h"
@@ -150,19 +151,23 @@ static void a2dp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
         decoder_reset();
         audio_out_start(sbc_sample_rate ? sbc_sample_rate : 44100);
         printf("[a2dp] STREAM STARTED\n");
+        device_ctl_streaming(1);
         break;
     case A2DP_SUBEVENT_STREAM_SUSPENDED:
         printf("[a2dp] stream suspended after %u packets / %u bytes\n", (unsigned) media_packets, (unsigned) media_bytes);
         audio_out_report();
         audio_out_stop();
+        device_ctl_streaming(0);
         break;
     case A2DP_SUBEVENT_STREAM_STOPPED:
         printf("[a2dp] stream stopped after %u packets / %u bytes\n", (unsigned) media_packets, (unsigned) media_bytes);
         audio_out_stop();
+        device_ctl_streaming(0);
         break;
     case A2DP_SUBEVENT_STREAM_RELEASED:
         printf("[a2dp] stream released\n");
         audio_out_stop();
+        device_ctl_streaming(0);
         wav_finish();
         break;
     default:
@@ -176,6 +181,11 @@ static void a2dp_media_handler(uint8_t seid, uint8_t * packet, uint16_t size)
     (void) seid;
     media_packets++;
     media_bytes += size;
+    // longest gap between two media packets since the last report: shows radio stalls (inquiry, paging)
+    static uint32_t last_ms, max_gap_ms;
+    uint32_t t = btstack_run_loop_get_time_ms();
+    if (last_ms && t - last_ms > max_gap_ms) max_gap_ms = t - last_ms;
+    last_ms = t;
 
     // RTP header (12 bytes + 4 per CSRC), then SBC payload header, then SBC frames
     if (size < 13) return;
@@ -186,10 +196,11 @@ static void a2dp_media_handler(uint8_t seid, uint8_t * packet, uint16_t size)
 
     if (media_packets - media_last_report >= 100) {
         media_last_report = media_packets;
-        printf("[a2dp] media: %u packets, %u bytes, %u PCM frames, peak %d/32767\n", (unsigned) media_packets,
-               (unsigned) media_bytes, (unsigned) pcm_frames, pcm_peak);
+        printf("[a2dp] media: %u packets, %u bytes, %u PCM frames, peak %d/32767, max gap %u ms\n", (unsigned) media_packets,
+               (unsigned) media_bytes, (unsigned) pcm_frames, pcm_peak, (unsigned) max_gap_ms);
         pcm_peak = 0;
-        if (media_packets % 1000 == 0) audio_out_report();
+        max_gap_ms = 0;
+        audio_out_report();
     }
 }
 

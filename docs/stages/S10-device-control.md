@@ -54,9 +54,26 @@ Other files: `btsink.conf` (`power=1`, `discoverable=1`, `pairing=code`, `name=.
 
 Whoever can write the FIFO (mode 0666) can also send `pair-accept`. Only local processes can, so this is accepted.
 
+## Scanning while audio plays (measured 2026-12-21)
+
+The Mac streamed a 150 s test signal to the TV while the UI asked for a scan.
+
+| Condition | Underruns | Longest gap between media packets |
+|---|---|---|
+| Scan running (old behaviour) | ~11 per 100 packets (every ~2.3 s): constant dropouts | 0.75–1.3 s |
+| No scan | 0 in ~1300 packets | ≤ 177 ms |
+| Scan requested, paused while streaming, adaptive cushion | 5 in 90 s | 270–670 ms, a few times (source side) |
+| After a cold boot, no scan | 0 in 1929 packets | 124 ms |
+
+An inquiry round (6 × 1.28 s) and name requests (paging) take the radio. Each blocks packets for up to ~1 s, and the jitter buffer was 150 ms. Changes:
+
+- **The scan pauses while an A2DP stream plays** (`device_ctl_streaming()` from `a2dp.c`: started / suspended, stopped, released). A running inquiry is cancelled, and no inquiry or name request to a found device starts. The lease keeps running, and the scan resumes when the stream stops. `bluetooth.json` has `"scan_paused": true`; the UI shows "Paused" under Other Devices.
+- **Adaptive cushion** in `audio_out.c`: starts at 150 ms. Each underrun adds 50 ms, up to 350 ms, and it resets per stream. The drift cut now triggers at cushion + 350 ms, not at a fixed 500 ms: with a 350 ms cushion, the fixed 500 ms ceiling made two ~250 ms skips.
+- Every media report now prints the longest packet gap (`max gap N ms`) and the cushion.
+
 ## Findings (2026-12-21)
 
-- **Inquiry and paging do not mix.** An outgoing connect or bonding now waits until a running inquiry or remote-name request has ended (`busy.deferred`), and no new inquiry or name request starts while an operation is pending.
+- **Inquiry and paging do not mix.** A connect or pair command ends the scan at once: `gap_inquiry_stop()` (HCI Inquiry Cancel, BTstack reports INQUIRY_COMPLETE), and a pending remote-name request is cancelled with HCI Remote Name Request Cancel. BTstack has no API for that, so `hci_send_cmd` is used directly. The cancelled name is asked again later. The operation starts as soon as the controller reports the cancel, without waiting for the round to end. No new inquiry or name request starts while an operation is pending.
 - **First page to an idle Mac fails with 0x08** (connection timeout, not 0x04 page timeout) about half the time; an immediate second try works. Same signature as the unexplained 0x08 link loss in HANDOFF section 6. Mitigation: one automatic retry after 1.5 s. Root cause open [inference: role switch or Wi-Fi/BT coexistence during link setup].
 - Devices we connect out to were never named (no CONNECTION_REQUEST, so no `known` entry). Fixed: every completed ACL creates an entry, and the name request follows. The Mac now shows under its own name.
 - bt.sh's undefined-symbol guard had never run: bash 3.2 split `{AudioToolbox,CoreFoundation}` inside `<( )` inside `$( )`, `comm` printed its usage and the check passed. Fixed; `strchr`/`strrchr`/`strcspn` allow-listed (libSystem, missing from the patched stubs).

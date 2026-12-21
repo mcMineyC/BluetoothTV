@@ -85,7 +85,12 @@ static int     known_count;
 static conn_t  conns[MAX_CONNS];
 
 // scanning
-static int    scan_on, scan_forever, inquiry_active, name_pending;
+static int    scan_on, scan_forever, inquiry_active, name_pending, name_cancelled;
+// An A2DP stream is playing. Inquiry and paging (name requests to found devices) take the radio for up to
+// ~1 s and the 150 ms jitter buffer underruns: measured 2026-12-21, ~11 underruns per 100 packets while
+// scanning, none without. So the scan pauses while audio plays; the lease keeps running.
+static int    streaming;
+static bd_addr_t name_addr;      // target of the pending remote name request
 static double scan_until;
 
 // pairing prompt for the UI
@@ -329,8 +334,9 @@ static void write_state(void)
     if (!f) return;
     double t = now_s();
     fprintf(f, "{\n  \"running\": true, \"working\": %s, \"pid\": %d,\n  ", working ? "true" : "false", (int) getpid());
-    fprintf(f, "\"power\": %s, \"discoverable\": %s, \"pairing_mode\": \"%s\", \"scanning\": %s,\n  ", powered ? "true" : "false",
-            discoverable ? "true" : "false", pairing_code ? "code" : "auto", scan_on ? "true" : "false");
+    fprintf(f, "\"power\": %s, \"discoverable\": %s, \"pairing_mode\": \"%s\", \"scanning\": %s, \"scan_paused\": %s,\n  ",
+            powered ? "true" : "false", discoverable ? "true" : "false", pairing_code ? "code" : "auto",
+            scan_on ? "true" : "false", scan_on && streaming ? "true" : "false");
     json_str(f, "name", local_name, 1);
     json_str(f, "address", working ? bd_addr_to_str(local_addr) : "", 0);
     fprintf(f, ",\n  \"paired\": [");
@@ -442,7 +448,7 @@ static void apply_power(void)
 
 static void scan_kick(void)
 {
-    if (!working || !powered || !scan_on || busy.active || pend.active || inquiry_active || name_pending) return;
+    if (!working || !powered || !scan_on || streaming || busy.active || pend.active || inquiry_active || name_pending) return;
     if (gap_inquiry_start(INQUIRY_UNITS) == 0) {
         inquiry_active = 1;
         printf("[scan] inquiry round (%d x 1.28 s)\n", INQUIRY_UNITS);
@@ -477,10 +483,11 @@ static void next_name(void)
     for (int i = 0; i < found_count; i++) {
         found_t * d = &found[i];
         if (d->have_name || d->name_tried) continue;
-        if (!scan_on) break;
+        if (!scan_on || streaming) break;
         d->name_tried = 1;
         if (gap_remote_name_request(d->addr, d->psrm, d->clock_offset | 0x8000) == 0) {
             name_pending = 1;
+            bd_addr_copy(name_addr, d->addr);
             return;
         }
     }
@@ -490,6 +497,7 @@ static void next_name(void)
         k->name_tried = 1;
         if (gap_remote_name_request(k->addr, 1, 0) == 0) {
             name_pending = 1;
+            bd_addr_copy(name_addr, k->addr);
             return;
         }
     }
@@ -596,8 +604,14 @@ static int start_op(const char * arg, const char * action, bd_addr_t out, int co
     busy.started = 0;
     busy.retried = 0;
     busy.deferred = inquiry_active || name_pending;
+    // The scan yields to the connection: cancel the inquiry and any name request instead of waiting them out
+    // (a name request to a device that went away takes the full page timeout, about 5 s).
+    if (name_pending && !name_cancelled && hci_can_send_command_packet_now()) {
+        name_cancelled = 1;
+        hci_send_cmd(&hci_remote_name_request_cancel, name_addr);
+    }
     if (inquiry_active) gap_inquiry_stop();   // may report INQUIRY_COMPLETE at once, which runs the operation
-    if (busy.deferred) printf("[dev] %s %s waits for the inquiry/name request to end\n", action, bd_addr_to_str(out));
+    if (busy.deferred) printf("[dev] %s %s: scan cancelled, starts when the radio is free\n", action, bd_addr_to_str(out));
     return 1;
 }
 
@@ -827,6 +841,13 @@ static void hci_handler(uint8_t packet_type, uint16_t channel, uint8_t * packet,
         name_pending = 0;
         hci_event_remote_name_request_complete_get_bd_addr(packet, a);
         uint8_t st = hci_event_remote_name_request_complete_get_status(packet);
+        if (name_cancelled && st) {            // we cancelled it for a connection: ask again later
+            found_t * d = find_found(a);
+            known_t * k = find_known(a);
+            if (d) d->name_tried = 0;
+            if (k) k->name_tried = 0;
+        }
+        name_cancelled = 0;
         if (st == 0) {
             const char * n = hci_event_remote_name_request_complete_get_remote_name(packet);
             found_t * d = find_found(a);
@@ -1014,6 +1035,16 @@ void device_ctl_working(void)
     printf("[pair] %d bonded device(s)\n", n);
     apply_power();
     scan_kick();
+    write_state();
+}
+
+void device_ctl_streaming(int on)
+{
+    if (streaming == on) return;
+    streaming = on;
+    if (on && inquiry_active) gap_inquiry_stop();
+    if (scan_on) printf("[scan] %s\n", on ? "paused while audio plays" : "resumed, audio stopped");
+    if (!on) next_name();           // ends in scan_kick()
     write_state();
 }
 
