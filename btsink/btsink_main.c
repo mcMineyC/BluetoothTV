@@ -39,6 +39,7 @@
 #include "hci_transport_h4.h"
 #include "l2cap.h"
 #include "a2dp.h"
+#include "media_ctl.h"
 #include "btstack_tlv_posix.h"
 #include "btstack_util.h"
 #include "classic/btstack_link_key_db_tlv.h"
@@ -197,6 +198,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t * pack
         }
         case HCI_STATE_OFF:
             printf("HCI off, bye\n");
+            media_ctl_shutdown();
             btstack_tlv_posix_deinit(&tlv_context);
             exit(0);
             break;
@@ -319,8 +321,9 @@ static void on_sigint(void)
 
 int main(int argc, const char * argv[])
 {
+    // 0 = service mode: run until SIGINT/SIGTERM
     int seconds = argc > 1 ? atoi(argv[1]) : 60;
-    if (seconds < 5) seconds = 5;
+    if (seconds != 0 && seconds < 5) seconds = 5;
     const char * e;
     if ((e = getenv("BTSINK_NAME")) && *e) local_name = e;
     if ((e = getenv("BTSINK_SCAN")) && *e == '0') scan_enabled = 0;
@@ -350,6 +353,7 @@ int main(int argc, const char * argv[])
     hci_init(hci_transport_h4_instance_for_uart(btstack_uart_ctl_instance()), &transport_config);
     l2cap_init();
     a2dp_setup();
+    media_ctl_setup(state_dir);
 
     hci_event_callback_registration.callback = &packet_handler;
     hci_add_event_handler(&hci_event_callback_registration);
@@ -367,10 +371,16 @@ int main(int argc, const char * argv[])
     gap_connectable_control(1);
 
     signal(SIGINT, (void (*)(int)) on_sigint);
+    signal(SIGTERM, (void (*)(int)) on_sigint);
+    signal(SIGPIPE, SIG_IGN);
 
-    btstack_run_loop_set_timer_handler(&quit_timer, &quit_handler);
-    btstack_run_loop_set_timer(&quit_timer, (uint32_t) seconds * 1000);
-    btstack_run_loop_add_timer(&quit_timer);
+    if (seconds > 0) {
+        btstack_run_loop_set_timer_handler(&quit_timer, &quit_handler);
+        btstack_run_loop_set_timer(&quit_timer, (uint32_t) seconds * 1000);
+        btstack_run_loop_add_timer(&quit_timer);
+    } else {
+        printf("service mode: running until SIGINT/SIGTERM\n");
+    }
 
     hci_power_control(HCI_POWER_ON);
     btstack_run_loop_execute();

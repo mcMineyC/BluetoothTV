@@ -23,6 +23,8 @@
 #include "classic/btstack_sbc.h"
 #include "classic/btstack_sbc_bluedroid.h"
 #include "wav_util.h"
+#include "audio_out.h"
+#include "media_ctl.h"
 #include "classic/sdp_server.h"
 #include "classic/sdp_util.h"
 #include "gap.h"
@@ -66,6 +68,7 @@ static void pcm_handler(int16_t * data, int num_frames, int num_channels, int sa
         if (v > pcm_peak) pcm_peak = v;
     }
     pcm_frames += (uint32_t) num_frames;
+    audio_out_write(data, num_frames, num_channels);
     if (!wav_path) return;
     if (wav_open == 0) {
         if (wav_writer_open(wav_path, num_channels, sample_rate) != 0) {
@@ -111,6 +114,7 @@ static void a2dp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
         printf("[a2dp] signalling connection %s status=0x%02x cid=0x%04x\n", bd_addr_to_str(addr),
                a2dp_subevent_signaling_connection_established_get_status(packet),
                a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet));
+        if (a2dp_subevent_signaling_connection_established_get_status(packet) == 0) media_ctl_a2dp_connected(addr);
         break;
     }
     case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
@@ -142,16 +146,21 @@ static void a2dp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
         pcm_frames = 0;
         pcm_peak = 0;
         decoder_reset();
+        audio_out_start(sbc_sample_rate ? sbc_sample_rate : 44100);
         printf("[a2dp] STREAM STARTED\n");
         break;
     case A2DP_SUBEVENT_STREAM_SUSPENDED:
         printf("[a2dp] stream suspended after %u packets / %u bytes\n", (unsigned) media_packets, (unsigned) media_bytes);
+        audio_out_report();
+        audio_out_stop();
         break;
     case A2DP_SUBEVENT_STREAM_STOPPED:
         printf("[a2dp] stream stopped after %u packets / %u bytes\n", (unsigned) media_packets, (unsigned) media_bytes);
+        audio_out_stop();
         break;
     case A2DP_SUBEVENT_STREAM_RELEASED:
         printf("[a2dp] stream released\n");
+        audio_out_stop();
         wav_finish();
         break;
     default:
@@ -178,11 +187,13 @@ static void a2dp_media_handler(uint8_t seid, uint8_t * packet, uint16_t size)
         printf("[a2dp] media: %u packets, %u bytes, %u PCM frames, peak %d/32767\n", (unsigned) media_packets,
                (unsigned) media_bytes, (unsigned) pcm_frames, pcm_peak);
         pcm_peak = 0;
+        if (media_packets % 1000 == 0) audio_out_report();
     }
 }
 
 void a2dp_setup(void)
 {
+    audio_out_init();
     sbc_decoder = btstack_sbc_decoder_bluedroid_init_instance(&sbc_decoder_context);
     decoder_reset();
     const char * e = getenv("BTSINK_WAV");

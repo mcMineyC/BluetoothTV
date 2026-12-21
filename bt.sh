@@ -332,20 +332,27 @@ cmd_btsink_build() {
   local obj="$OUT/btsink-obj" f o objs="" rc=0
   mkdir -p "$obj" "$OUT/bin"
   local CF="-target armv7-apple-ios8.0 -isysroot $SDK -Os -g -std=gnu99 -Wall -Wno-unused -Wno-deprecated-declarations -include $HERE/btsink/ios_compat.h \
-    -I$HERE/btsink -I$VENDOR/src -I$VENDOR/src/classic -I$VENDOR/platform/posix -I$VENDOR/platform/embedded"
+    -I$HERE/btsink -I$VENDOR/src -I$VENDOR/src/classic -I$VENDOR/platform/posix -I$VENDOR/platform/embedded -I$VENDOR/3rd-party/bluedroid/decoder/include -I$VENDOR/3rd-party/bluedroid/encoder/include"
   while read -r f; do
     case "$f" in ''|'#'*) continue ;; esac
     o="$obj/$(basename "$f").o"; objs="$objs $o"
     # shellcheck disable=SC2086
     clang $CF -c "$VENDOR/$f" -o "$o" || rc=1
   done < "$HERE/btsink/sources.txt"
-  for f in btsink_main btstack_uart_ctl a2dp; do
+  for f in btsink_main btstack_uart_ctl a2dp audio_out media_ctl; do
     # shellcheck disable=SC2086
     clang $CF -c "$HERE/btsink/$f.c" -o "$obj/$f.o" || rc=1; objs="$objs $obj/$f.o"
   done
   [ "$rc" = 0 ] || { say "compile errors above"; return 1; }
   # shellcheck disable=SC2086
-  clang -target armv7-apple-ios8.0 -isysroot "$SDK" $objs -o "$OUT/bin/btsink" -Wl,-w -Wl,-undefined,dynamic_lookup || return 1
+  clang -target armv7-apple-ios8.0 -isysroot "$SDK" $objs -o "$OUT/bin/btsink" -Wl,-w -Wl,-undefined,dynamic_lookup -framework AudioToolbox -framework CoreFoundation || return 1
+  # dynamic_lookup hides missing symbols until run time. Fail on any undefined symbol that the SDK's libSystem /
+  # AudioToolbox / CoreFoundation stubs do not export (mem*/str* are libSystem but missing from the patched stubs).
+  local undef
+  undef="$(comm -23 <(nm -u "$OUT/bin/btsink" | awk '{print $NF}' | sort -u) \
+    <(cat "$SDK"/usr/lib/libSystem.tbd "$SDK"/usr/lib/system/*.tbd "$SDK"/System/Library/Frameworks/{AudioToolbox,CoreFoundation}.framework/*.tbd 2>/dev/null \
+      | tr ',[] ' '\n' | grep '^_' | sort -u) | grep -vE '^(_mem(cmp|cpy|move|set)|_str(n?cmp)|dyld_stub_binder)$' || true)"
+  [ -z "$undef" ] || { say "undefined symbols (missing source in sources.txt?):"; echo "$undef"; return 1; }
   ldid -S "$OUT/bin/btsink" || return 1
   say "built $OUT/bin/btsink"
 }
