@@ -107,6 +107,7 @@ static struct {
     int       deferred;         // waiting for an inquiry or name request to end (they make paging fail, 0x08)
     int       started;          // the HCI side of the operation has been started
     int       retried;          // a connect that failed with 0x04/0x08 is tried once more
+    int       retry_pending;    // the retry timer runs; the failure's second report (HCI after A2DP) is ignored
 } busy;
 
 static struct {
@@ -228,6 +229,8 @@ static void clear_busy(void)
     busy.deferred = 0;
     busy.started = 0;
     busy.retried = 0;
+    busy.retry_pending = 0;
+    btstack_run_loop_remove_timer(&retry_timer);
 }
 
 // ---- persistence ----
@@ -746,6 +749,7 @@ static void bond_timer_handler(btstack_timer_source_t * ts)
 static void retry_handler(btstack_timer_source_t * ts)
 {
     (void) ts;
+    busy.retry_pending = 0;
     if (busy.active && !strcmp(busy.action, "connecting")) a2dp_connect_handler(NULL);
 }
 
@@ -756,6 +760,7 @@ static int maybe_retry(uint8_t status)
     if (!busy.active || strcmp(busy.action, "connecting") || busy.retried) return 0;
     if (status != ERROR_CODE_PAGE_TIMEOUT && status != ERROR_CODE_CONNECTION_TIMEOUT) return 0;
     busy.retried = 1;
+    busy.retry_pending = 1;
     busy.since = now_s();
     printf("[dev] connect %s failed 0x%02x, retrying once\n", bd_addr_to_str(busy.addr), status);
     btstack_run_loop_remove_timer(&retry_timer);
@@ -768,7 +773,7 @@ static int maybe_retry(uint8_t status)
 void device_ctl_a2dp_signalling(bd_addr_t addr, uint8_t status)
 {
     if (busy.active && bd_addr_cmp(busy.addr, addr) == 0) {
-        if (status && maybe_retry(status)) return;
+        if (busy.retry_pending || (status && maybe_retry(status))) return;
         set_result(addr, "connect", status == 0, status);
         clear_busy();
         scan_kick();
@@ -854,7 +859,7 @@ static void hci_handler(uint8_t packet_type, uint16_t channel, uint8_t * packet,
             }
             known_t * k = add_known(a);
             if (!k->name[0]) next_name();
-        } else if (busy.active && bd_addr_cmp(busy.addr, a) == 0 && !maybe_retry(st)) {
+        } else if (busy.active && bd_addr_cmp(busy.addr, a) == 0 && !busy.retry_pending && !maybe_retry(st)) {
             set_result(a, busy.action, 0, st);
             clear_busy();
             scan_kick();
