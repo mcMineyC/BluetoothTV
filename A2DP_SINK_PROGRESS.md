@@ -24,10 +24,10 @@ Status legend: `TODO` not started, `CODE` written but never run on the box, `HOS
 |---|---|---|---|
 | S0 | HCI transport recipe + `bt.sh link` | DEVICE-OK | 6/6 read-only HCI commands answered (HANDOFF 4b) |
 | S1 | BTstack vendored, ctl UART driver, build toolchain | DEVICE-OK | armv7 build works (after `ios_compat.h`), BTstack boots HCI over the ctl socket, 60 s session, clean power-off |
-| S2 | Scanning and being discoverable | PARTIAL | scanning DEVICE-OK; discoverable still needs a phone/laptop to confirm (see below) |
-| S3 | Pairing, sink role (phone pairs to us) | TODO | iPhone/Android pairs with "Apple TV", link key persisted |
-| S4 | Pairing, source role (we initiate) | TODO | we bond with a speaker/headset by BD_ADDR |
-| S5 | A2DP sink: SDP, AVDTP, SBC decode to a WAV file | TODO | stream from phone, WAV plays correctly on a PC |
+| S2 | Scanning and being discoverable | DEVICE-OK | we see others; user confirmed "Apple TV (BT sink)" is visible from another device |
+| S3 | Pairing, sink role (phone pairs to us) | CODE | run 3: ACL link came up but no pairing happened (see S3 results) |
+| S4 | Pairing, source role (we initiate) | CODE | we bond with a speaker/headset by BD_ADDR |
+| S5 | A2DP sink: SDP, AVDTP, SBC decode to a WAV file | CODE (S5a: SDP + AVDTP accept, count packets; S5b decode not started) | stream from phone, WAV plays correctly on a PC |
 | S6 | AVRCP (volume, metadata, play/pause) | TODO | optional |
 | S7 | CoreAudio / AudioToolbox output | TODO | S7a tone test, S7b BT PCM to AudioQueue |
 | S8 | Persistence: launchd, BTServer disabled, reconnects | TODO | survives reboot, auto-reconnect |
@@ -67,13 +67,28 @@ Results (run 1, `out/recon/40-btsink.txt`, 60 s):
 - NOT YET CONFIRMED: that others can see us. The log has no `[conn]` lines, so nobody tried to connect. Check: during a run, open Bluetooth settings on a phone/Mac and look for "Apple TV (BT sink)". Try `BTSINK_SCAN=0` too, in case our own inquiry loop hurts discoverability (a radio can't inquire and inquiry-scan at the same instant).
 S2 closes when a second device is seen to list us, or a `[conn] incoming request` appears.
 
-### S3. Pairing as a sink (TODO)
+### S3. Pairing as a sink (CODE)
+Implemented in `btsink_main.c`: SSP on, IO capability NoInputNoOutput (just works), bondable, auto-accept (BTstack's `hci.c` then sends the confirmation reply itself, checked in source), legacy PIN request answered `0000`, link keys in `/var/mobile/bt/btsink_<bdaddr>.tlv` via BTstack's TLV link-key DB (`BTSINK_DIR` to move it, `BTSINK_FORGET=1` to wipe). On start it lists bonded devices, so persistence is visible across runs. Log tags: `[pair] started/complete/link key issued`.
+Test: `HCI_YES=1 BTSINK_UNTIL_REQUEST=1 bash bt.sh btsink`, tap "Apple TV (BT sink)" on a phone. Expect `[pair] complete ... status=0x00 (BONDED)`. Then run again: `[pair] 1 bonded device(s)`.
+Run 3 result (a Mac, `88:66:5A:0A:DE:4C`, CoD 0x380104 = desktop): `[conn] incoming request`, `[conn] complete status=0`, then `[conn] disconnect reason=0x13` (remote user terminated). No `[pair]` line at all, 0 bonded. So the radio side works (connectable, accepts ACL) but the Mac hung up before pairing. Hypothesis, not confirmed: with no SDP server and no AVDTP PSM the Mac found nothing to use and dropped the link. Response: S5a registers SDP + AVDTP now (below). If the Mac still hangs up, rerun with `BTSINK_HCIDUMP=1` and read what it asked for (SDP search? L2CAP PSM? authentication?) before it left.
+
+Known gap (superseded by S5a): we publish no SDP records yet, so after bonding the phone finds no audio service (that is S5). A phone may therefore drop the link or show "couldn't connect" even though bonding succeeded. Judge S3 by the `BONDED` line and the persisted key, not by the phone UI.
+
+### S4. Pairing as a source (CODE)
+`BTSINK_PAIR=aa:bb:cc:dd:ee:ff` makes us the initiator: `gap_dedicated_bonding()` to that address, logs `GAP_EVENT_DEDICATED_BONDING_COMPLETED`, exits 3 s later. Put the peer in pairing mode first. Uses the same key store. Candidates from the scan log: the headset-class device `abramtek 800`.
+
+### (old S3 notes)
 Plan: SSP enabled, IO capability `NoInputNoOutput` (just works), bondable, auto-accept, link keys in a TLV file under `/var/mobile/bt/`. Handle `HCI_EVENT_PIN_CODE_REQUEST` for legacy devices (reply `0000`). Verify the key survives a daemon restart.
 
-### S4. Pairing as a source (TODO)
+### (old S4 notes)
 Plan: `btsink pair <bd_addr>` calls `gap_dedicated_bonding()`, report `GAP_EVENT_DEDICATED_BONDING_COMPLETED`. Reuses S3's key store. Useful as a second test path with a speaker or headset, and later as the base for `a2dp_source` tests if wanted. Note: HANDOFF says stock iOS stack is a source; this is about our own stack initiating, not Apple's.
 
-### S5. A2DP sink (TODO)
+### S5. A2DP sink (CODE: S5a)
+S5a written (`btsink/a2dp.c`): SDP A2DP-sink record (speaker feature bit), AVDTP signalling accepted by BTstack's `a2dp_sink`, one SBC endpoint (all rates/modes, bitpool 2..53), link policy allows sniff + role switch. Events logged as `[a2dp] ...` (signalling, SBC config, stream started/suspended/stopped), media packets counted every 100. No decode yet. New BTstack files in `sources.txt`: `a2dp.c`, `a2dp_sink.c`, `avdtp*.c`, `sdp_client.c`, `sdp_server.c`. Host build links; not yet run on the box.
+S5a exit: `[a2dp] STREAM STARTED` and `media: N packets` from a phone playing music.
+S5b (TODO): SBC decode to PCM/WAV.
+
+### (old S5 plan)
 Plan: port `example/a2dp_sink_demo.c` (SDP A2DP sink record, SBC codec capabilities, `a2dp_sink_init`, `btstack_sbc_decoder_bluedroid`) with the audio sink writing PCM to a WAV via BTstack's `wav_util`. Then compare the WAV against the source.
 
 ### S7. CoreAudio (TODO)
@@ -87,4 +102,6 @@ Plan: port `example/a2dp_sink_demo.c` (SDP A2DP sink record, SBC codec capabilit
 - First real armv7 build (user): only failure was `btstack_run_loop_posix.c`, `clock_gettime`/`CLOCK_MONOTONIC` missing in the iOS 9.3 SDK (iOS 10+ API). Fix: `btsink/ios_compat.h` (mach_absolute_time shim), force-included via `-include` in `btsink-build` only. All other BTstack files and our two compiled clean on armv7. Rebuild not yet confirmed.
 - Run 1 result: scan DEVICE-OK, see S2 results. Added `BTSINK_UNTIL_REQUEST=1` mode: passive (no own inquiry), runs until the first `HCI_EVENT_CONNECTION_REQUEST` (cap 600 s), then lingers 15 s so the pairing attempt is logged, then powers off. `bt.sh btsink` also `killall btsink` before start. Host-compiled OK, not yet run.
 - Run 2 (`BTSINK_UNTIL_REQUEST=1`): `btsink` printed nothing and died with exit 137 (SIGKILL) before reaching HCI (log has no `BTstack up` line). Hypothesis, **not confirmed**: `push_tool` re-pushed over the already-run `/var/mobile/bt/btsink` via `cat >` (same inode), and iOS SIGKILLs a binary whose cached code signature no longer matches. Change: `push_tool` now `rm -f` first; `btsink` stage prints `ls -l` + `dmesg | tail` when the exit code is >= 128. If it still dies, check whether `ldid -S` signing on the box itself (it has `ldid`) fixes it, and read the dmesg lines.
+- S2 closed: user confirmed the box is visible. Wrote S3 + S4 code (SSP just-works, TLV link keys, PIN 0000 fallback, `BTSINK_PAIR`, `BTSINK_FORGET`). Host-compiled and linked OK; added `btstack_link_key_db_tlv.c` and `btstack_tlv_posix.c` to `sources.txt`. Not yet run on the box.
+- Run 3 (Mac tried to connect): ACL up, then the Mac disconnected with 0x13, no pairing events. Added S5a (SDP + AVDTP sink, SBC endpoint, packet counting) as the likely fix. Host link OK, not yet run.
 - **Next action for the user:** `bash bt.sh btsink-build` (needs `$JFTV` SDK + network for the clone), then `bash bt.sh btsink` with the box reachable. Paste/commit `out/recon/40-btsink.txt`, then I update S2 with results. While BT is unloaded, also consider S7a (tone test).

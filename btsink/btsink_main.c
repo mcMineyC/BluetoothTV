@@ -38,6 +38,7 @@
 #include "hci_transport.h"
 #include "hci_transport_h4.h"
 #include "l2cap.h"
+#include "a2dp.h"
 #include "btstack_tlv_posix.h"
 #include "btstack_util.h"
 #include "classic/btstack_link_key_db_tlv.h"
@@ -348,6 +349,7 @@ int main(int argc, const char * argv[])
 
     hci_init(hci_transport_h4_instance_for_uart(btstack_uart_ctl_instance()), &transport_config);
     l2cap_init();
+    a2dp_setup();
 
     hci_event_callback_registration.callback = &packet_handler;
     hci_add_event_handler(&hci_event_callback_registration);

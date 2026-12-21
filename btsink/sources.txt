@@ -14,6 +14,15 @@ src/hci_dump.c
 src/hci_transport_h4.c
 src/l2cap.c
 src/l2cap_signaling.c
+src/classic/a2dp.c
+src/classic/a2dp_sink.c
+src/classic/avdtp.c
+src/classic/avdtp_acceptor.c
+src/classic/avdtp_initiator.c
+src/classic/avdtp_sink.c
+src/classic/avdtp_util.c
+src/classic/sdp_client.c
+src/classic/sdp_server.c
 src/classic/btstack_link_key_db_memory.c
 src/classic/btstack_link_key_db_tlv.c
 src/classic/sdp_util.c

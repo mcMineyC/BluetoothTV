@@ -337,7 +337,7 @@ cmd_btsink_build() {
     # shellcheck disable=SC2086
     clang $CF -c "$VENDOR/$f" -o "$o" || rc=1
   done < "$HERE/btsink/sources.txt"
-  for f in btsink_main btstack_uart_ctl; do
+  for f in btsink_main btstack_uart_ctl a2dp; do
     # shellcheck disable=SC2086
     clang $CF -c "$HERE/btsink/$f.c" -o "$obj/$f.o" || rc=1; objs="$objs $obj/$f.o"
   done
