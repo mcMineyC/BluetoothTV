@@ -57,11 +57,16 @@ static void callback(void * user, AudioQueueRef q, AudioQueueBufferRef b)
     (void) user;
     int16_t * dst = (int16_t *) b->mAudioData;
     pthread_mutex_lock(&mu);
-    uint32_t n = fill < FRAMES_PER_BUF ? fill : FRAMES_PER_BUF;
-    ring_take(dst, n);
-    if (n < FRAMES_PER_BUF && queue_running) {
-        if (!starving) underruns++;
-        starving = 1;
+    // after an underrun play silence until PRIME_MS is buffered again (audio_out_write clears starving),
+    // instead of trickling out each packet as it lands: that rebuilds the jitter cushion
+    uint32_t n = 0;
+    if (!starving) {
+        n = fill < FRAMES_PER_BUF ? fill : FRAMES_PER_BUF;
+        ring_take(dst, n);
+        if (n < FRAMES_PER_BUF && queue_running) {
+            underruns++;
+            starving = 1;
+        }
     }
     pthread_mutex_unlock(&mu);
     if (n < FRAMES_PER_BUF) memset(dst + 2 * n, 0, (FRAMES_PER_BUF - n) * 4);

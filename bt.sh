@@ -26,6 +26,8 @@
 #             BTSINK_PAIR=aa:bb:cc:dd:ee:ff (S4: WE initiate pairing with that device, then exit),
 #             BTSINK_FORGET=1 (delete stored link keys first). Keys: /var/mobile/bt/btsink_<bdaddr>.tlv. -> out/recon/40-btsink.txt
 #   tone [secs] [hz]  S7a: AudioQueue sine on the box, no BT (TONE_SESSION=0 skips AudioSession) -> out/recon/50-tone.txt
+#   btsink-start / btsink-stop / btsink-log   service mode in the background (no time limit), SIGTERM stop, log tail
+#             + /var/mobile/bt/nowplaying.json. Commands: echo play|pause|toggle|next|prev|vol N > /var/mobile/bt/btsink.cmd
 #   stty      read UART termios (opt-in: first step that opens the BT UART)
 #   all       ping verify backup recon extract   (NOT stty)
 #
@@ -370,7 +372,7 @@ cmd_btsink() {
   [ "${BTSINK_UNTIL_REQUEST:-0}" = 1 ] && secs="${BTSINK_SECS:-600}"
   run_t $((secs + 40)) "P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
 launchctl unload \$P 2>&1; killall btsink 2>/dev/null; sleep 2
-BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN='${BTSINK_SCAN:-}' BTSINK_UNTIL_REQUEST='${BTSINK_UNTIL_REQUEST:-0}' BTSINK_PAIR='${BTSINK_PAIR:-}' BTSINK_FORGET='${BTSINK_FORGET:-0}' BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' /var/mobile/bt/btsink $secs 2>&1
+BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN='${BTSINK_SCAN:-}' BTSINK_UNTIL_REQUEST='${BTSINK_UNTIL_REQUEST:-0}' BTSINK_PAIR='${BTSINK_PAIR:-}' BTSINK_FORGET='${BTSINK_FORGET:-0}' BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' BTSINK_WAV='${BTSINK_WAV:-}' /var/mobile/bt/btsink $secs 2>&1
 rc=\$?; echo \"== exit \$rc (BTServer left unloaded)\"
 [ \$rc -ge 128 ] && { echo \"== killed by signal \$((rc-128)); ls + dmesg tail:\"; ls -l /var/mobile/bt/btsink; dmesg 2>&1 | tail -15; }" | tee "$OUT/recon/40-btsink.txt"
   reload_hint
@@ -383,6 +385,18 @@ cmd_tone() {
   local secs="${2:-5}" hz="${3:-440}"
   run_t $((secs + 30)) "TONE_SESSION='${TONE_SESSION:-1}' TONE_RATE='${TONE_RATE:-44100}' /var/mobile/bt/tone $secs $hz 2>&1; echo \"== exit \$?\"" | tee "$OUT/recon/50-tone.txt"
 }
+
+# btsink-start: service mode in the background on the box (nohup, no time limit). Log: /var/mobile/bt/btsink.log.
+# UNLOADS BTServer (left unloaded). btsink-stop sends SIGTERM (clean HCI power-off). btsink-log prints the log tail.
+cmd_btsink_start() {
+  cmd_btsink_build && push_tool btsink || return 1
+  run "launchctl unload $BT_PLIST 2>/dev/null; killall btsink 2>/dev/null; sleep 2
+cd /var/mobile/bt && BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN=0 BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' BTSINK_WAV='${BTSINK_WAV:-}' nohup /var/mobile/bt/btsink 0 > /var/mobile/bt/btsink.log 2>&1 < /dev/null &
+sleep 3; ps ax | grep -v grep | grep btsink; tail -5 /var/mobile/bt/btsink.log"
+  reload_hint
+}
+cmd_btsink_stop() { run "killall -TERM btsink 2>/dev/null; sleep 2; ps ax | grep -v grep | grep btsink; tail -3 /var/mobile/bt/btsink.log"; }
+cmd_btsink_log() { run "tail -n ${LINES_N:-80} /var/mobile/bt/btsink.log; echo; cat /var/mobile/bt/nowplaying.json 2>/dev/null"; }
 
 # commit_stage <name>: after a stage finishes OK -> git add . && git commit -m "Stage <name> Complete"
 # --allow-empty so every completed run leaves a marker even if outputs are byte-identical.
@@ -421,6 +435,9 @@ case "$step" in
   btstack-fetch) stage btstack-fetch cmd_btstack_fetch ;;
   btsink-build)  stage btsink-build cmd_btsink_build ;;
   btsink)        stage btsink cmd_btsink ;;
+  btsink-start)  stage btsink-start cmd_btsink_start ;;
+  btsink-stop)   cmd_btsink_stop ;;
+  btsink-log)    cmd_btsink_log ;;
   stty)     stage stty cmd_stty ;;
   tone)     stage tone cmd_tone "$@" ;;
   all)      stage ping cmd_ping && stage verify cmd_verify && stage backup cmd_backup \
