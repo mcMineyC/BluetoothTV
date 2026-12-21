@@ -10,7 +10,8 @@ tools/trace.c             DYLD_INSERT_LIBRARIES syscall tracer (open/socket/conn
 btsink/                   our BTstack-based sink daemon (`docs/stages/`): btsink_main.c, a2dp.c/.h, media_ctl.c (S6), device_ctl.c (S10), btstack_uart_ctl.c/.h,
                           btstack_config.h, ios_compat.h, sources.txt (BTstack file list)
 vendor/btstack/           BTstack, pinned (git .git dir removed so this repo can track it). Personal/non-commercial license.
-app/                      S11: BluetoothTV appliance (FRKit, ../FRKit): Makefile, Info.plist, src/BTV*.m, Resources/, make-icon.swift
+FRKit/                    git submodule (https://github.com/mcMineyC/FRKit): the UI toolkit app/ is built with
+app/                      S11: BluetoothTV appliance (built with FRKit): Makefile, Info.plist, src/BTV*.m, Resources/, make-icon.swift
 hook/                     S11: BluetoothTVHook (MobileSubstrate): Settings > General > Bluetooth opens the appliance
 HANDOFF.md                index: status, stage table, next steps, recovery
 docs/                     reference.md, tooling.md, progress-log.md (decision log + run history), stages/S*.md (one per stage)
@@ -84,7 +85,7 @@ New `btsink` variables: `BTSINK_WAV=<path on the box>` (also write the decoded P
 
 ## UI build (S11)
 
-Not a `bt.sh` stage: `make -C app` (targets `install`, `install-hook`, `uninstall-hook`, `log`, `icon`; `IP` defaults to 192.168.1.67, `FRKIT` to `../../FRKit`). The appliance and the hook are fake-signed with `ldid` like everything else. Files the UI reads and writes on the box: `/var/mobile/bt/{bluetooth.json,nowplaying.json,btsink.cmd}`, `/var/mobile/Library/Preferences/BluetoothTV.plist` (Show Now Playing), `/var/mobile/Library/Logs/BluetoothTV.log`.
+Not a `bt.sh` stage: `make -C app` (targets `install`, `install-hook`, `uninstall-hook`, `log`, `icon`; `IP` defaults to 192.168.1.67, `FRKIT` to `../FRKit`, the submodule). After a clone: `git submodule update --init`, then `make -C app sdk` once. The appliance and the hook are fake-signed with `ldid` like everything else. Files the UI reads and writes on the box: `/var/mobile/bt/{bluetooth.json,nowplaying.json,btsink.cmd}`, `/var/mobile/Library/Preferences/BluetoothTV.plist` (Show Now Playing), `/var/mobile/Library/Logs/BluetoothTV.log`.
 
 Note: `bt.sh`'s auto-commit (`git add .`) also picks up whatever is in `app/` at that moment.
 

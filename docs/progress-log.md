@@ -41,6 +41,7 @@ Moved here from the old `A2DP_SINK_PROGRESS.md` on 2026-12-21. Newest entries at
 - S10 `device_ctl.c`: commands + `bluetooth.json`, pairing approval (DisplayYesNo + MITM, prompt on the TV, 28 s timeout), soft power off, scan lease. DEVICE-OK for power, discoverable, scan, connect, disconnect.
 - Settings row found by `otool -ov` on AppleTV: `-[SettingsGeneralViewController _bluetoothSettingSelected]`. Hooked; the real remote path opens our app.
 - S11 appliance restyled to the stock Settings look, measured from a screenshot of General. FRKit stays unmodified.
+- The stock Settings look moved from `app/src/BTVStyle.m` into FRKit (`useSettingsLook`, `FRKStyleFocus`, `FRKList`, `FRKListScreen`), and FRKit became the git submodule `FRKit/` instead of the sibling checkout. Builds; not yet installed on the box.
 - Connect from the TV to the idle Mac: the first page fails 0x08 about half the time, even with no inquiry running; the second works. Outgoing operations now wait for inquiry/name requests to end, plus one automatic retry.
 - Now Playing open on `playing` and close on `connected: false` checked with a hand-written `nowplaying.json`. Real phone pairing and metadata are still untested.
 

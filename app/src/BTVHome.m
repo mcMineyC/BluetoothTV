@@ -10,7 +10,7 @@
 }
 
 - (instancetype)init {
-    if ((self = [super init])) self.btvTitle = @"Bluetooth";
+    if ((self = [super init])) self.frkTitle = @"Bluetooth";
     return self;
 }
 
@@ -39,39 +39,39 @@
     if (_visible && b.running && BTVBool(b.bt, @"power")) [b send:@"scan start"];
 }
 
-- (NSArray *)btvItems {
+- (NSArray *)frkItems {
     BTVBridge *b = [BTVBridge shared];
     NSDictionary *bt = b.bt, *np = b.np;
     __weak BTVHome *weak = self;
     NSMutableArray *items = [NSMutableArray array];
     FRKSettings *prefs = BTVPrefs();
-    BTVItem *autoNP = [BTVItem key:@"autonp" title:@"Show Now Playing" value:[prefs boolForKey:@"autoNowPlaying"] ? @"Automatically" : @"Manually"
-                             action:^{ [prefs setBool:![prefs boolForKey:@"autoNowPlaying"] forKey:@"autoNowPlaying"]; [weak btvReload]; }];
+    FRKListItem *autoNP = [FRKListItem key:@"autonp" title:@"Show Now Playing" value:[prefs boolForKey:@"autoNowPlaying"] ? @"Automatically" : @"Manually"
+                                     action:^{ [prefs setBool:![prefs boolForKey:@"autoNowPlaying"] forKey:@"autoNowPlaying"]; [weak frkReload]; }];
 
     if (!b.running) {
-        [items addObject:[BTVItem note:@"The Bluetooth service is not running."]];
-        [items addObject:[BTVItem note:@"Start btsink on the Apple TV (bt.sh btsink-start)."]];
+        [items addObject:[FRKListItem note:@"The Bluetooth service is not running."]];
+        [items addObject:[FRKListItem note:@"Start btsink on the Apple TV (bt.sh btsink-start)."]];
         [items addObject:autoNP];
         return items;
     }
 
     BOOL power = BTVBool(bt, @"power"), disc = BTVBool(bt, @"discoverable"), code = [BTVStr(bt, @"pairing_mode") isEqualToString:@"code"];
     NSString *name = BTVStr(bt, @"name");
-    [items addObject:[BTVItem key:@"power" title:@"Bluetooth" value:power ? @"On" : @"Off" action:^{
+    [items addObject:[FRKListItem key:@"power" title:@"Bluetooth" value:power ? @"On" : @"Off" action:^{
         [[BTVBridge shared] send:power ? @"power off" : @"power on"];
     }]];
     if (power) {
-        [items addObject:[BTVItem key:@"disc" title:@"Discoverable" value:disc ? @"On" : @"Off" action:^{
+        [items addObject:[FRKListItem key:@"disc" title:@"Discoverable" value:disc ? @"On" : @"Off" action:^{
             [[BTVBridge shared] send:disc ? @"discoverable off" : @"discoverable on"];
         }]];
-        [items addObject:[[BTVItem key:@"name" title:@"Name" value:name action:^{
+        [items addObject:[[FRKListItem key:@"name" title:@"Name" value:name action:^{
             FRKKeyboard *k = [[FRKKeyboard alloc] initWithTitle:@"Bluetooth Name" text:name secure:NO done:^(NSString *text) {
                 NSString *t = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
                 if (t.length) [[BTVBridge shared] send:[@"name " stringByAppendingString:t]];
             }];
             [weak frkPush:k];
         }] withChevron]];
-        [items addObject:[BTVItem key:@"code" title:@"Pairing Code" value:code ? @"Required" : @"Not Required" action:^{
+        [items addObject:[FRKListItem key:@"code" title:@"Pairing Code" value:code ? @"Required" : @"Not Required" action:^{
             if (!code) { [[BTVBridge shared] send:@"pairing code"]; return; }
             [weak frkPush:[FRKDialog confirmWithTitle:@"Turn Off Pairing Codes?"
                                               message:@"Any device in range could then pair and play audio without approval on this Apple TV."
@@ -82,7 +82,7 @@
     }
     BOOL connected = BTVBool(np, @"connected");
     NSString *npValue = connected ? [b nameForAddress:BTVStr(np, @"device")] : @"Not Connected";
-    [items addObject:[[BTVItem key:@"np" title:@"Now Playing" value:npValue action:^{
+    [items addObject:[[FRKListItem key:@"np" title:@"Now Playing" value:npValue action:^{
         if (!BTVBool([BTVBridge shared].np, @"connected")) { [weak frkToast:@"No Bluetooth device is connected."]; return; }
         [BTVPresenter showNowPlayingFrom:[weak stack]];
     }] withChevron]];
@@ -91,26 +91,26 @@
 
     NSDictionary *busy = BTVDictFor(bt, @"busy");
     NSArray *paired = BTVArray(bt, @"paired");
-    if (paired.count) [items addObject:[BTVItem header:@"My Devices" value:nil]];
+    if (paired.count) [items addObject:[FRKListItem header:@"My Devices" value:nil]];
     for (NSDictionary *d in paired) {
         NSString *addr = BTVStr(d, @"address");
         NSString *title = BTVStr(d, @"name").length ? BTVStr(d, @"name") : addr;
         NSString *value = BTVBool(d, @"connected") ? @"Connected" : @"Not Connected";
         if ([BTVStr(busy, @"address") isEqualToString:addr])
             value = [BTVStr(busy, @"action") isEqualToString:@"pairing"] ? @"Pairing…" : @"Connecting…";
-        [items addObject:[[BTVItem key:[@"dev:" stringByAppendingString:addr] title:title value:value action:^{
+        [items addObject:[[FRKListItem key:[@"dev:" stringByAppendingString:addr] title:title value:value action:^{
             [weak frkPush:[[BTVDeviceMenu alloc] initWithAddress:addr]];
         }] withChevron]];
     }
     BOOL scanning = BTVBool(bt, @"scanning");
-    [items addObject:[BTVItem header:@"Other Devices" value:scanning ? @"Searching…" : nil]];
+    [items addObject:[FRKListItem header:@"Other Devices" value:scanning ? @"Searching…" : nil]];
     NSArray *found = BTVArray(bt, @"found");
-    if (!found.count) [items addObject:[BTVItem note:scanning ? @"Looking for devices nearby…" : @"No devices found"]];
+    if (!found.count) [items addObject:[FRKListItem note:scanning ? @"Looking for devices nearby…" : @"No devices found"]];
     for (NSDictionary *d in found) {
         NSString *addr = BTVStr(d, @"address");
         NSString *title = BTVStr(d, @"name").length ? BTVStr(d, @"name") : [@"Unnamed device " stringByAppendingString:addr];
         NSString *value = [BTVStr(busy, @"address") isEqualToString:addr] ? @"Pairing…" : BTVKindLabel(BTVStr(d, @"kind"));
-        [items addObject:[BTVItem key:[@"found:" stringByAppendingString:addr] title:title value:value action:^{
+        [items addObject:[FRKListItem key:[@"found:" stringByAppendingString:addr] title:title value:value action:^{
             BTVBridge *br = [BTVBridge shared];
             if (BTVDictFor(br.bt, @"busy")) { [weak frkToast:@"Wait for the current pairing or connection to finish."]; return; }
             [br send:[@"pair " stringByAppendingString:addr]];
@@ -131,7 +131,7 @@
 - (instancetype)initWithAddress:(NSString *)address {
     if ((self = [super init])) {
         _addr = [address copy];
-        self.btvTitle = [[BTVBridge shared] nameForAddress:address];
+        self.frkTitle = [[BTVBridge shared] nameForAddress:address];
     }
     return self;
 }
@@ -142,24 +142,24 @@
     return nil;
 }
 
-- (void)btvReload {
+- (void)frkReload {
     if ([self frkAlive] && !self.btvDevice) { [self frkPop]; return; }   // forgotten (here or over ssh)
-    [super btvReload];
+    [super frkReload];
 }
 
-- (NSArray *)btvItems {
+- (NSArray *)frkItems {
     NSDictionary *d = self.btvDevice;
     BTVBridge *b = [BTVBridge shared];
     NSString *addr = _addr;
     __weak BTVDeviceMenu *weak = self;
     BOOL busy = [BTVStr(BTVDictFor(b.bt, @"busy"), @"address") isEqualToString:addr];
     NSMutableArray *items = [NSMutableArray array];
-    if (busy) [items addObject:[BTVItem note:@"Connecting…"]];
+    if (busy) [items addObject:[FRKListItem note:@"Connecting…"]];
     else if (BTVBool(d, @"connected"))
-        [items addObject:[BTVItem key:@"conn" title:@"Disconnect" value:nil action:^{ [b send:[@"disconnect " stringByAppendingString:addr]]; }]];
+        [items addObject:[FRKListItem key:@"conn" title:@"Disconnect" value:nil action:^{ [b send:[@"disconnect " stringByAppendingString:addr]]; }]];
     else
-        [items addObject:[BTVItem key:@"conn" title:@"Connect" value:nil action:^{ [b send:[@"connect " stringByAppendingString:addr]]; }]];
-    [items addObject:[BTVItem key:@"forget" title:@"Forget This Device" value:nil action:^{
+        [items addObject:[FRKListItem key:@"conn" title:@"Connect" value:nil action:^{ [b send:[@"connect " stringByAppendingString:addr]]; }]];
+    [items addObject:[FRKListItem key:@"forget" title:@"Forget This Device" value:nil action:^{
         NSString *name = [b nameForAddress:addr];
         [weak frkPush:[FRKDialog confirmWithTitle:[NSString stringWithFormat:@"Forget “%@”?", name]
                                           message:@"It will have to pair again, with a code, before it can play on this Apple TV."
@@ -167,10 +167,10 @@
             if (ok) [b send:[@"forget " stringByAppendingString:addr]];
         }]];
     }]];
-    [items addObject:[BTVItem header:@"Details" value:nil]];
+    [items addObject:[FRKListItem header:@"Details" value:nil]];
     NSString *kind = BTVKindLabel(BTVStr(d, @"kind"));
-    [items addObject:[BTVItem key:@"type" title:@"Type" value:kind.length ? kind : @"Unknown" action:nil]];
-    [items addObject:[BTVItem key:@"addr" title:@"Address" value:addr action:nil]];
+    [items addObject:[FRKListItem key:@"type" title:@"Type" value:kind.length ? kind : @"Unknown" action:nil]];
+    [items addObject:[FRKListItem key:@"addr" title:@"Address" value:addr action:nil]];
     return items;
 }
 

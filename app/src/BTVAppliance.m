@@ -42,7 +42,7 @@ __attribute__((constructor))
 static void BTVInit(void) {
     @autoreleasepool {
         if (!FRKRuntimeStart([FRKConfig configWithAppName:@"BluetoothTV"], nil)) return;
-        BTVApplyTheme();
+        [[FRKTheme shared] useSettingsLook];
         // AppleTV.app loads appliance bundles while it builds the main menu; start watching btsink once the
         // run loop is going, so the pairing prompt and Now Playing work without opening the app first
         dispatch_async(dispatch_get_main_queue(), ^{ [BTVPresenter start]; });

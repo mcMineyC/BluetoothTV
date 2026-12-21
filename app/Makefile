@@ -1,4 +1,5 @@
-# BluetoothTV appliance (S11) and its Settings hook. Built with FRKit (../../FRKit, branch theme-on-accent or later).
+# BluetoothTV appliance (S11) and its Settings hook. Built with FRKit, the submodule in ../FRKit
+# (after a clone: git submodule update --init, then make sdk once).
 #
 #   make                     build/BluetoothTV.frappliance and build/BluetoothTVHook.dylib
 #   make install IP=...      copy the appliance to the Apple TV and restart its UI
@@ -10,7 +11,7 @@
 # Needs btsink running on the box (bash bt.sh btsink-start); the app only reads /var/mobile/bt.
 
 NAME   := BluetoothTV
-FRKIT  ?= ../../FRKit
+FRKIT  ?= ../FRKit
 ICON   := Resources/AppIcon.png
 IP     ?= 192.168.1.67
 

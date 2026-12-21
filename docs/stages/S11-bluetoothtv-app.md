@@ -1,6 +1,6 @@
 # S11. BluetoothTV appliance, Settings hook, Now Playing (DEVICE-OK, phone flows untested)
 
-The UI for btsink, built with FRKit (`../FRKit`, unmodified `main`). Code: `app/` (appliance) and `hook/` (MobileSubstrate tweak). Screenshots from the box: `out/ui/`.
+The UI for btsink, built with FRKit (git submodule `FRKit/`). Code: `app/` (appliance) and `hook/` (MobileSubstrate tweak). Screenshots from the box: `out/ui/`.
 
 | Part | Status | Evidence |
 |---|---|---|
@@ -19,8 +19,9 @@ The UI for btsink, built with FRKit (`../FRKit`, unmodified `main`). Code: `app/
 ## Build and install
 
 ```sh
+git submodule update --init            # once after a clone, then: make -C app sdk
 cd app
-make                                  # build/BluetoothTV.frappliance + build/BluetoothTVHook.dylib (FRKIT ?= ../../FRKit)
+make                                  # build/BluetoothTV.frappliance + build/BluetoothTVHook.dylib (FRKIT ?= ../FRKit)
 make install IP=192.168.1.67          # appliance + main-menu icon, restarts the UI
 make install-hook IP=192.168.1.67     # /Library/MobileSubstrate/DynamicLibraries/BluetoothTVHook.{dylib,plist}, restarts the UI
 make uninstall-hook IP=192.168.1.67   # Settings > Bluetooth opens the stock screen again
@@ -37,8 +38,8 @@ btsink must be running (`bash bt.sh btsink-start`); without it the screen says s
   - **Now Playing closes** when `connected` goes false.
   - Menu on Now Playing suppresses the automatic opening until the track title changes, the source reconnects, or playback was not playing for 10 s. The Mac flaps between playing and stopped (S6); without the 10 s rule it would keep reopening.
   - toasts for pairing/connection results.
-- `BTVHome`, `BTVDeviceMenu`: `BTVListScreen` = the stock Settings layout (icon tile on the left, title over the list). `BTVList` = sectioned rows with the stock focus (dark fill, white outline, glow) and `>` on rows that open a screen. Metrics were measured from a screenshot of the stock General screen (`out/ui/stock-settings-general.jpg`).
-- FRKit's own screens (keyboard for the name, confirm dialogs) use the theme: black, white text, dark-grey accent.
+- `BTVHome`, `BTVDeviceMenu`: `BTVListScreen` = FRKit's `FRKListScreen` (the stock Settings layout: icon tile on the left, title over the list) with the Bluetooth logo, reloaded on every state change. `FRKList` = sectioned rows with the stock focus (dark fill, white outline, glow) and `>` on rows that open a screen. Metrics were measured from a screenshot of the stock General screen (`out/ui/stock-settings-general.jpg`).
+- FRKit's own screens (keyboard for the name, confirm dialogs) use the theme (`FRKTheme useSettingsLook`): black, white text, dark-grey accent.
 
 ## The Settings hook
 
@@ -46,7 +47,7 @@ btsink must be running (`bash bt.sh btsink-start`); without it the screen says s
 
 ## Debug channel
 
-Flag `/var/mobile/Library/Caches/bluetoothtvdebug` (on for this box). `../FRKit/tools/drive.sh 192.168.1.67 BluetoothTV out.jpg <commands>`:
+Flag `/var/mobile/Library/Caches/bluetoothtvdebug` (on for this box). `FRKit/tools/drive.sh 192.168.1.67 BluetoothTV out.jpg <commands>`:
 `home`, `np`, `prompt compare|confirm|passkey|pin` (demo data, does not touch the daemon), `hooktest` (runs the hooked Settings method), `send <daemon command>`, plus FRKit's `key N`, `snap`, `stack`.
 
 ## Not tested yet (needs a phone)

@@ -89,7 +89,7 @@ static NSString *Spaced(NSString *code) {
     for (NSUInteger i = 0; i < _buttons.count; i++) {
         UILabel *l = _buttons[i];
         BOOL on = (NSInteger)i == _focus;
-        BTVStyleFocus(l, on);
+        FRKStyleFocus(l, on);
         if (!on) l.layer.backgroundColor = FRKColorCard.CGColor;
         l.layer.cornerRadius = FRKP(4);
         l.textColor = on ? [UIColor whiteColor] : FRKRGB(0xd8d8d8);

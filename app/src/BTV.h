@@ -1,4 +1,4 @@
-// BluetoothTV appliance (S11): the UI for btsink. Built with FRKit (../FRKit, see app/Makefile).
+// BluetoothTV appliance (S11): the UI for btsink. Built with FRKit (the FRKit submodule, see app/Makefile).
 //
 // Talks to the daemon only through files in /var/mobile/bt (docs/stages/S10-device-control.md):
 //   bluetooth.json   power, visibility, paired and found devices, pairing prompt, last result
@@ -33,46 +33,18 @@ double BTVNum(id dict, NSString *key);
 NSDictionary *BTVDictFor(id dict, NSString *key);
 NSArray *BTVArray(id dict, NSString *key);
 
-// ---- app settings and look ----------------------------------------------------
+// ---- app settings and glyphs -------------------------------------------------
 FRKSettings *BTVPrefs(void);                    // autoNowPlaying (BOOL, default YES)
-void BTVApplyTheme(void);                       // the black and white look of the stock Settings screens
 CAShapeLayer *BTVRuneLayer(CGRect frame, UIColor *color, CGFloat lineWidth);   // Bluetooth logo
 CAShapeLayer *BTVPlayLayer(CGRect frame, UIColor *color);
 CAShapeLayer *BTVPauseLayer(CGRect frame, UIColor *color);
 void BTVWake(void);                             // dismiss the screensaver
 NSString *BTVKindLabel(NSString *kind);         // "phone" -> "Phone"
 
-// ---- sectioned list -------------------------------------------------------------
-@interface BTVItem : NSObject
-@property (nonatomic, copy) NSString *key, *title, *value;
-@property (nonatomic) BOOL header;              // section caption, never focused
-@property (nonatomic) BOOL inert;               // shown dimmed, never focused
-@property (nonatomic) BOOL chevron;             // opens another screen: ">" on the right, like the stock rows
-@property (nonatomic, copy) void (^action)(void);
-+ (BTVItem *)header:(NSString *)title value:(NSString *)value;
-+ (BTVItem *)note:(NSString *)title;
-+ (BTVItem *)key:(NSString *)key title:(NSString *)title value:(NSString *)value action:(void (^)(void))action;
-- (BTVItem *)withChevron;
-@end
-
-// The stock Settings focus: dark fill, white outline, soft white glow.
-void BTVStyleFocus(UIView *view, BOOL focused);
-
-@interface BTVList : UIView
-@property (nonatomic, copy) NSArray *items;     // keeps focus on the same key across updates
-@property (nonatomic, readonly) BTVItem *focusedItem;
-- (void)move:(NSInteger)delta;
-- (void)focusKey:(NSString *)key;
-@end
-
 // ---- screens --------------------------------------------------------------------
-// Layout of the stock Settings screens: an icon tile on the left, the title over a list on the right.
-// Subclasses return their rows from -btvItems; -btvReload rebuilds them (called on every state change).
-@interface BTVListScreen : FRKScreen
-@property (nonatomic, copy) NSString *btvTitle;
-@property (nonatomic, readonly) BTVList *btvList;
-- (NSArray *)btvItems;
-- (void)btvReload;
+// FRKit's stock Settings layout with the Bluetooth logo in the tile. Subclasses return their rows from
+// -frkItems; -frkReload rebuilds them (called on every state change).
+@interface BTVListScreen : FRKListScreen
 @end
 
 @interface BTVHome : BTVListScreen
