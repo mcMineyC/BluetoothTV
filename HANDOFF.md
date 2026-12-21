@@ -98,7 +98,7 @@ With the S8 service installed, BTServer stays disabled across power cycles and `
 
 Things learned the hard way. Read before touching the box or git.
 
-**Generic notes live in FRKit's `HANDOFF.md`** ([on GitHub](https://github.com/mcMineyC/FRKit/blob/agent-handoff/HANDOFF.md) until PR #3 is merged, then `FRKit/HANDOFF.md` after the next pin bump). They cover SSH and restart timing, tools missing on the box, building tools and daemons (dynamic_lookup, IOKit prototypes), Substrate hooks, launchd `disable` versus `unload -w`, `drive.sh`, and sharing the box with other sessions. Below is only what is specific to BluetoothTV.
+**Generic notes live in FRKit's `HANDOFF.md`** ([on GitHub](https://github.com/mcMineyC/FRKit/blob/main/HANDOFF.md); in `FRKit/HANDOFF.md` once the submodule pin is past `0096ea3`). They cover SSH and restart timing, tools missing on the box, building tools and daemons (dynamic_lookup, IOKit prototypes), Substrate hooks, launchd `disable` versus `unload -w`, `drive.sh`, and sharing the box with other sessions. Below is only what is specific to BluetoothTV.
 
 ### Working with the box
 - `A() { sh tools/atv.sh 192.168.1.67 "$1"; }` is used below.
