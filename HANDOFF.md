@@ -11,8 +11,9 @@ Tags: **[device]** observed on the box, **[disasm]** from `otool`, **[inference]
 - **End to end works.** A Mac streams music over A2DP, our own Bluetooth stack (BTstack port, `btsink`) decodes the SBC, and an AudioQueue plays it. **The user heard it from the TV.** [device]
 - Apple's BTServer is **unloaded** (left unloaded by every stage; reload command in section 5). `btsink` owns the BT controller.
 - AVRCP works for transport control (pause from the box paused Spotify on the Mac), status and absolute volume. **Track metadata does not come from a Mac**; a phone test is next.
+- **UI (S10, S11):** the `BluetoothTV` appliance (FRKit) manages btsink: Bluetooth on/off, Discoverable on/off, name, device list with scan-on-view, connect/disconnect/forget, pairing that needs approval on the TV (code shown), and a Now Playing screen that opens on play and closes on disconnect. **Settings > General > Bluetooth opens it** through a one-method MobileSubstrate hook. Installed on the box; flows that need a phone are untested.
 - Not persistent yet: a reboot brings BTServer back and `btsink` is not started.
-- `btsink` was left running on the box in service mode (`btsink 0`, no HCI dump) at the end of the 2026-12-21 session. Stop it with `bash bt.sh btsink-stop`.
+- `btsink` was left running on the box in service mode (`btsink 0`, no HCI dump) at the end of the 2026-12-21 session, with the appliance and the hook installed and the FRKit debug flag on (`/var/mobile/Library/Caches/bluetoothtvdebug`). Stop it with `bash bt.sh btsink-stop`.
 
 ## 2. Stages
 
@@ -27,14 +28,16 @@ Tags: **[device]** observed on the box, **[disasm]** from `otool`, **[inference]
 | S6 | AVRCP: metadata channel (`nowplaying.json`), commands (`btsink.cmd`), volume | partly DEVICE-OK; metadata needs a phone; artwork TODO | [S6-avrcp-metadata](docs/stages/S6-avrcp-metadata.md) |
 | S7 | Audio out via AudioQueue (S7a tone, S7b A2DP PCM) | DEVICE-OK; soak test + drift tuning open | [S7-audio-output](docs/stages/S7-audio-output.md) |
 | S8 | Persistence: launchd, BTServer disabled, cold boot | TODO | [S8-persistence](docs/stages/S8-persistence.md) |
-| S9 | UI: native BT menu vs custom appliance | ANALYSIS done: build a custom `.frappliance` | [S9-ui-integration](docs/stages/S9-ui-integration.md) |
+| S9 | UI: native BT menu vs custom appliance | ANALYSIS done: custom appliance + Settings hook (built in S11) | [S9-ui-integration](docs/stages/S9-ui-integration.md) |
+| S10 | Device control in btsink: power, discoverable, scan lease, pair/connect/forget, pairing approval, `bluetooth.json` | DEVICE-OK; pairing approval needs a phone | [S10-device-control](docs/stages/S10-device-control.md) |
+| S11 | `BluetoothTV.frappliance` (FRKit) + Settings > Bluetooth hook + Now Playing auto open/close | DEVICE-OK; phone flows untested | [S11-bluetoothtv-app](docs/stages/S11-bluetoothtv-app.md) |
 
 ## 3. Next steps (in order)
 
-1. **Phone as source (S5, S6).** Pair an iPhone and an Android phone with `btsink-start`, play music, run `bash bt.sh btsink-log`. Expect title/artist/album/length/position in `nowplaying.json`. The Mac sends none. Use `BTSINK_HCIDUMP=1` only for short captures.
+1. **Phone as source (S5, S6, S10, S11).** Pair an iPhone and an Android phone from the phone's Bluetooth menu: the TV must show the pairing prompt with the phone's code (S11 test list). Play music: expect title/artist/album/length/position in `nowplaying.json` and Now Playing opening by itself. The Mac sends no metadata. Use `BTSINK_HCIDUMP=1` only for short captures.
 2. **Soak test (S7).** One hour of music: count `underruns` and `drops` in `[audio] buffered ...` lines. If drift cuts are frequent, replace the cut with BTstack's sample-rate compensation + resampler.
 3. **Artwork (S6).** AVRCP cover art over OBEX/BIP; plan in the S6 doc. After step 1 passes.
-4. **Appliance UI (S9).** `BluetoothTV.frappliance` (Now Playing, Devices, Settings) on the `nowplaying.json` + `btsink.cmd` interface, built with the JellyfinTV appliance toolchain. Optionally redirect the stock Settings, Bluetooth row to it with a one-method Substrate hook.
+4. **0x08 on the first connect to an idle Mac (S10).** One retry hides it; find the cause (role switch, coexistence) with an HCI dump of a failing attempt.
 5. **Persistence (S8).** `launchctl unload -w` BTServer, a launchd plist for `btsink 0`, cold-boot test.
 6. Optional: AAC codec (S5), `BTSINK_PAIR` test (S4), lip-sync/latency work (S7).
 
@@ -49,6 +52,7 @@ bash bt.sh btsink-log              # log tail + nowplaying.json
 sh tools/atv.sh 192.168.1.67 'echo toggle > /var/mobile/bt/btsink.cmd'   # play/pause on the source
 bash bt.sh btsink-stop             # SIGTERM, clean HCI power-off
 bash bt.sh tone 5 440              # CoreAudio sanity check, no Bluetooth
+make -C app install install-hook IP=192.168.1.67   # the UI (S11): appliance + Settings > Bluetooth hook
 ```
 All stages, env vars and the git auto-commit behaviour: `docs/tooling.md`. The box is `root@192.168.1.67` (password `alpine`, old OpenSSH handled by `tools/atv.sh`).
 
@@ -71,12 +75,13 @@ A power cycle brings BTServer back (the unload is not persistent). IR remote and
 ## 6. Known limitations and risks
 
 1. **Not persistent** (S8). Reboot = BTServer back, `btsink` gone.
-2. **Native Bluetooth settings menu has no backend** while `btsink` runs: it talks to BTServer over XPC (S9). Bluetooth keyboards paired through Apple's stack stop working too.
+2. **The stock Bluetooth screen has no backend** while `btsink` runs (it talks to BTServer over XPC, S9). The S11 hook sends Settings > Bluetooth to our app instead; without the hook the stock screen shows nothing useful. Bluetooth keyboards paired through Apple's stack stop working.
 3. **Metadata from Macs: none** (S6). Phones untested.
-4. **Drift handling is crude** (S7): a 350 ms cut when the buffer passes 500 ms. Audible skip. No resampler yet.
-5. Long sessions, chip sleep, cold boot, Wi-Fi/BT coexistence under load: untested (S7, S8).
-6. One unexplained link loss (`reason=0x08`, supervision timeout) 5 s after a connect while the HCI dump was writing to the log. The reconnect worked.
-7. Only SBC is offered (S5).
-8. **BTstack licence:** free for personal, non-commercial use only (clause 4 of `vendor/btstack/LICENSE`). Do not ship binaries commercially.
-9. **The repo tracks every file**, including Apple's `BlueTool`/`BTServer`, Broadcom firmware blobs and logs with this box's BD_ADDR. Keep it private (`docs/tooling.md`, Git behavior).
-10. Default credentials `root/alpine`; tools and state are in `/var/mobile/bt/`.
+4. **Pairing approval is local-only security**: any process on the box can write `pair-accept` into the FIFO (mode 0666).
+5. **Drift handling is crude** (S7): a 350 ms cut when the buffer passes 500 ms. Audible skip. No resampler yet.
+6. Long sessions, chip sleep, cold boot, Wi-Fi/BT coexistence under load: untested (S7, S8).
+7. One unexplained link loss (`reason=0x08`, supervision timeout) 5 s after a connect while the HCI dump was writing to the log. The reconnect worked.
+8. Only SBC is offered (S5).
+9. **BTstack licence:** free for personal, non-commercial use only (clause 4 of `vendor/btstack/LICENSE`). Do not ship binaries commercially.
+10. **The repo tracks every file**, including Apple's `BlueTool`/`BTServer`, Broadcom firmware blobs and logs with this box's BD_ADDR. Keep it private (`docs/tooling.md`, Git behavior).
+11. Default credentials `root/alpine`; tools and state are in `/var/mobile/bt/`.

@@ -1,0 +1,73 @@
+# S10. Device control in btsink: power, visibility, scan, pair, connect (DEVICE-OK, pairing prompt untested with a phone)
+
+Goal: everything the UI (S11) needs to manage Bluetooth, inside the daemon, behind the S6 file + FIFO interface. Code: `btsink/device_ctl.c` (scan and pairing moved there from `btsink_main.c`).
+
+| Feature | Status | Notes |
+|---|---|---|
+| Bluetooth on/off (`power on\|off`) | DEVICE-OK | soft off: HCI stays up; not connectable, not discoverable, links dropped, scan stopped |
+| Discoverable on/off | DEVICE-OK | separate from power. Bonded devices still reconnect while not discoverable (page scan stays on) |
+| Settings persist across restarts | DEVICE-OK | `btsink.conf` |
+| Scan on demand with a lease | DEVICE-OK | `scan start` every 8 s from the UI; stops 25 s after the last renewal, so a crashed UI cannot leave it on |
+| Names of found and bonded devices | DEVICE-OK | inquiry EIR + remote name requests; `devices.tsv` |
+| `connect <addr>` (we open A2DP + AVRCP to a bonded source) | DEVICE-OK | 4 tries to the Mac: 2 first tries failed 0x08, retries worked; one automatic retry added |
+| `disconnect`, `forget` | DEVICE-OK (disconnect) / CODE (forget) | |
+| `pair <addr>` (dedicated bonding, then A2DP) | CODE | needs a phone in pairing mode |
+| Pairing approval on the TV | CODE + UI screenshots | needs a phone: see below |
+
+## Commands (FIFO `/var/mobile/bt/btsink.cmd`, one per line)
+
+```
+power on|off              discoverable on|off        pairing code|auto        name <text>
+scan start|stop           pair <addr>                connect <addr>           disconnect <addr>
+forget <addr>             pair-accept <addr>         pair-reject <addr>       state
+```
+The S6 media commands (`play`, `pause`, `toggle`, `next`, `prev`, `vol N`, `refresh`) still work; `media_ctl.c` hands every line to `device_ctl_command()` first.
+
+## State file `/var/mobile/bt/bluetooth.json` (atomic rewrite on every change)
+
+```json
+{
+  "running": true, "working": true, "pid": 6382,
+  "power": true, "discoverable": true, "pairing_mode": "code", "scanning": false,
+  "name": "Apple TV (BT sink)", "address": "6C:94:F8:EC:7D:C2",
+  "paired": [ {"address": "88:66:5A:0A:DE:4C", "name": "My iMac", "kind": "computer", "connected": false} ],
+  "found":  [ {"address": "F4:4E:FC:43:CD:43", "name": "abramtek 800", "kind": "audio", "rssi": 0} ],
+  "pairing": {"address": "...", "name": "iPhone", "kind": "compare", "code": "482193", "expires_in": 24.1},
+  "busy":    {"address": "...", "action": "connecting"},
+  "result":  {"address": "...", "name": "...", "action": "connect", "ok": false, "status": 8, "at": 1797884729.573},
+  "updated_at": 1797884737.270
+}
+```
+`pairing`, `busy` and `result` are `null` when there is nothing to show. On SIGTERM the file becomes `{"running": false, ...}`; the UI also checks `pid` with `kill(pid, 0)` in case the daemon was killed. `found` leaves out bonded devices. `kind` comes from the class of device: computer, phone, audio, peripheral, other, unknown. `rssi` is 0: the inquiry runs in standard mode.
+
+Other files: `btsink.conf` (`power=1`, `discoverable=1`, `pairing=code`, `name=...`) and `devices.tsv` (address, class of device, name; at most 32 entries).
+
+## Pairing protection (`pairing code`, the default)
+
+- We are **DisplayYesNo** and ask for MITM protection, and auto-accept is off. A phone or computer gets **numeric comparison**: both screens show the same 6-digit code, and the pairing completes only after **Pair** is chosen on the TV (`pair-accept`).
+- A peer without a display (just works) still needs the TV-side **Pair** ("confirm" prompt, which starts on "Don't Pair").
+- A peer with only a keyboard gets the **passkey** shown on the TV, to type on the peer.
+- **Legacy PIN** peers (pre-2.1): a random 4-digit PIN is shown on the TV and has to be typed on the peer. The old fixed `0000` applies only in `pairing auto`.
+- A request nobody answers is rejected after 28 s, so with no UI running nothing can pair. Bonded devices reconnect without a prompt.
+- A passkey request towards us (we would have to type the peer's code) is refused: the remote has no digits.
+- `pairing auto` restores the old behaviour (NoInputNoOutput, just works, auto-accept). The UI asks for confirmation before switching to it.
+
+Whoever can write the FIFO (mode 0666) can also send `pair-accept`. Only local processes can, so this is accepted.
+
+## Findings (2026-12-21)
+
+- **Inquiry and paging do not mix.** An outgoing connect or bonding now waits until a running inquiry or remote-name request has ended (`busy.deferred`), and no new inquiry or name request starts while an operation is pending.
+- **First page to an idle Mac fails with 0x08** (connection timeout, not 0x04 page timeout) about half the time; an immediate second try works. Same signature as the unexplained 0x08 link loss in HANDOFF section 6. Mitigation: one automatic retry after 1.5 s. Root cause open [inference: role switch or Wi-Fi/BT coexistence during link setup].
+- Devices we connect out to were never named (no CONNECTION_REQUEST, so no `known` entry). Fixed: every completed ACL creates an entry, and the name request follows. The Mac now shows under its own name.
+- bt.sh's undefined-symbol guard had never run: bash 3.2 split `{AudioToolbox,CoreFoundation}` inside `<( )` inside `$( )`, `comm` printed its usage and the check passed. Fixed; `strchr`/`strrchr`/`strcspn` allow-listed (libSystem, missing from the patched stubs).
+
+## Test without a UI
+
+```sh
+A='sh tools/atv.sh 192.168.1.67'
+$A 'echo "scan start" > /var/mobile/bt/btsink.cmd; sleep 15; cat /var/mobile/bt/bluetooth.json'
+$A 'echo "connect 88:66:5A:0A:DE:4C" > /var/mobile/bt/btsink.cmd'
+$A 'echo "pair-accept" > /var/mobile/bt/btsink.cmd'      # answers whatever prompt is pending
+```
+
+Back to the index: [`HANDOFF.md`](../../HANDOFF.md).

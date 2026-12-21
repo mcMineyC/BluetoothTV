@@ -36,7 +36,11 @@ Why it is more sustainable:
 
 **Build Option B** (custom appliance + file/FIFO interface). Add the one-method redirect hook from the stock Bluetooth row later, only if the entry point matters. Do not attempt A1. Revisit A2 only if a stock-looking pairing flow becomes a requirement.
 
-## Open questions
+## Outcome (S11, 2026-12-21)
+
+Built as recommended: `BluetoothTV.frappliance` plus the one-method hook. The Settings row is code, not a plist: `-[SettingsGeneralViewController _bluetoothSettingSelected]` pushes `SettingsBluetoothController`. Answers to the questions below: the row is that method (hooked); the appliance, running as `mobile`, reads the JSON files and writes the FIFO. The stock screen with BTServer unloaded was not opened. See [S11](S11-bluetoothtv-app.md).
+
+## Open questions (at the time of the analysis)
 
 - Which BackRow class draws the Settings, Bluetooth row, and is it a plist-driven menu (easy to redirect) or code? Dump `BluetoothController`'s methods with `class-dump` on the decrypted AppleTV binary.
 - Does the stock menu misbehave (hang, spin) when BTServer is unloaded? Open it once while `btsink` runs and note what it shows.

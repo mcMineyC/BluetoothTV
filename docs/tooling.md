@@ -7,9 +7,11 @@ tools/analyze_bluetool.py offline Mach-O analysis: HCD chain scan, string dumps,
 tools/probe_ctl.c         connect-only probe of the ctl (superseded by hci_probe, kept as a record)
 tools/hci_probe.c         the bring-up recipe + 6 read-only HCI commands + H4 parser/decoders
 tools/trace.c             DYLD_INSERT_LIBRARIES syscall tracer (open/socket/connect/ioctl/sockopt/read/write...)
-btsink/                   our BTstack-based sink daemon (`docs/stages/`): btsink_main.c, a2dp.c/.h, btstack_uart_ctl.c/.h,
+btsink/                   our BTstack-based sink daemon (`docs/stages/`): btsink_main.c, a2dp.c/.h, media_ctl.c (S6), device_ctl.c (S10), btstack_uart_ctl.c/.h,
                           btstack_config.h, ios_compat.h, sources.txt (BTstack file list)
 vendor/btstack/           BTstack, pinned (git .git dir removed so this repo can track it). Personal/non-commercial license.
+app/                      S11: BluetoothTV appliance (FRKit, ../FRKit): Makefile, Info.plist, src/BTV*.m, Resources/, make-icon.swift
+hook/                     S11: BluetoothTVHook (MobileSubstrate): Settings > General > Bluetooth opens the appliance
 HANDOFF.md                index: status, stage table, next steps, recovery
 docs/                     reference.md, tooling.md, progress-log.md (decision log + run history), stages/S*.md (one per stage)
 BlueTool, BTServer        copies pulled from the box (md5 verified equal). Tracked.
@@ -79,5 +81,11 @@ HCI_YES=1 BTSINK_UNTIL_REQUEST=1 BTSINK_HCIDUMP=1 bash bt.sh btsink
 
 New `btsink` variables: `BTSINK_WAV=<path on the box>` (also write the decoded PCM to a WAV file, first stream only), argument `0` = service mode (run until SIGINT/SIGTERM). The `btsink`, `btsink-start` stages forward `BTSINK_WAV`. `tone` stage: `TONE_SESSION=0` skips the AudioSession setup, `TONE_RATE` (default 44100).
 
+
+## UI build (S11)
+
+Not a `bt.sh` stage: `make -C app` (targets `install`, `install-hook`, `uninstall-hook`, `log`, `icon`; `IP` defaults to 192.168.1.67, `FRKIT` to `../../FRKit`). The appliance and the hook are fake-signed with `ldid` like everything else. Files the UI reads and writes on the box: `/var/mobile/bt/{bluetooth.json,nowplaying.json,btsink.cmd}`, `/var/mobile/Library/Preferences/BluetoothTV.plist` (Show Now Playing), `/var/mobile/Library/Logs/BluetoothTV.log`.
+
+Note: `bt.sh`'s auto-commit (`git add .`) also picks up whatever is in `app/` at that moment.
 
 Back to the index: [`HANDOFF.md`](../HANDOFF.md).

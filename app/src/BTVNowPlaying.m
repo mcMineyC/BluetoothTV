@@ -150,9 +150,12 @@ static NSString *Clock(double ms) {
 
     _source.text = connected && device.length ? [NSString stringWithFormat:@"PLAYING FROM %@", device.uppercaseString] : @"BLUETOOTH";
     if (![_titleLabel.text isEqualToString:title]) _titleLabel.text = title;
+    // size the title to its text (one or two lines) so the artist line sits right under it
     CGRect tf = _titleLabel.frame;
-    CGSize fit = [_titleLabel sizeThatFits:CGSizeMake(tf.size.width, FRKP(116))];
-    CGFloat ty = tf.origin.y + MIN(FRKP(116), fit.height) + FRKP(10);
+    CGSize fit = [_titleLabel sizeThatFits:CGSizeMake(tf.size.width, CGFLOAT_MAX)];
+    tf.size.height = MIN(FRKP(116), ceil(fit.height));
+    _titleLabel.frame = tf;
+    CGFloat ty = tf.origin.y + tf.size.height + FRKP(8);
     _artist.text = artist;
     _artist.frame = CGRectMake(tf.origin.x, ty, tf.size.width, FRKP(36));
     _album.text = album;

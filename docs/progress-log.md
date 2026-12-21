@@ -37,5 +37,12 @@ Moved here from the old `A2DP_SINK_PROGRESS.md` on 2026-12-21. Newest entries at
 - `btsink-start` bug: `VAR=x ( nohup ... & )` is a shell syntax error, so the daemon never started. Fixed with `export` + `( nohup ... & )`; the stage now returns at once.
 - Docs split into `HANDOFF.md` (index) + `docs/`.
 
+- **2026-12-21 (session 4).** User asked for a Bluetooth app on FRKit, opened from the stock Settings toggle through MobileSubstrate: scan, connect, pair with a code, separate Bluetooth and Discoverable toggles, scan only while the UI is open, and a Now Playing screen that opens on play and closes on disconnect.
+- S10 `device_ctl.c`: commands + `bluetooth.json`, pairing approval (DisplayYesNo + MITM, prompt on the TV, 28 s timeout), soft power off, scan lease. DEVICE-OK for power, discoverable, scan, connect, disconnect.
+- Settings row found by `otool -ov` on AppleTV: `-[SettingsGeneralViewController _bluetoothSettingSelected]`. Hooked; the real remote path opens our app.
+- S11 appliance restyled to the stock Settings look, measured from a screenshot of General. FRKit stays unmodified.
+- Connect from the TV to the idle Mac: the first page fails 0x08 about half the time, even with no inquiry running; the second works. Outgoing operations now wait for inquiry/name requests to end, plus one automatic retry.
+- Now Playing open on `playing` and close on `connected: false` checked with a hand-written `nowplaying.json`. Real phone pairing and metadata are still untested.
+
 
 Back to the index: [`HANDOFF.md`](../HANDOFF.md).
