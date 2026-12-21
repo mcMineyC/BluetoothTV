@@ -9,6 +9,7 @@
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "btstack_config.h"
@@ -19,6 +20,9 @@
 #include "btstack_util.h"
 #include "classic/a2dp_sink.h"
 #include "classic/avdtp.h"
+#include "classic/btstack_sbc.h"
+#include "classic/btstack_sbc_bluedroid.h"
+#include "wav_util.h"
 #include "classic/sdp_server.h"
 #include "classic/sdp_util.h"
 #include "gap.h"
@@ -37,6 +41,50 @@ static uint32_t media_packets;
 static uint32_t media_bytes;
 static uint32_t media_last_report;
 static uint16_t sbc_sample_rate;
+
+// S5b: SBC -> PCM. BTSINK_WAV=<path> also writes the PCM to a WAV file (one file per run).
+static btstack_sbc_decoder_bluedroid_t sbc_decoder_context;
+static const btstack_sbc_decoder_t * sbc_decoder;
+static const char * wav_path;
+static int wav_open, wav_rate, wav_channels;
+static int pcm_peak;               // largest |sample| since the last report
+static uint32_t pcm_frames;        // sample frames since stream start
+
+static void wav_finish(void)
+{
+    if (wav_open != 1) return;
+    wav_writer_close();
+    wav_open = 2;                  // closed for good, do not overwrite
+    printf("[a2dp] wrote %s\n", wav_path);
+}
+
+static void pcm_handler(int16_t * data, int num_frames, int num_channels, int sample_rate, void * context)
+{
+    (void) context;
+    for (int i = 0; i < num_frames * num_channels; i++) {
+        int v = abs(data[i]);
+        if (v > pcm_peak) pcm_peak = v;
+    }
+    pcm_frames += (uint32_t) num_frames;
+    if (!wav_path) return;
+    if (wav_open == 0) {
+        if (wav_writer_open(wav_path, num_channels, sample_rate) != 0) {
+            printf("[a2dp] cannot open %s\n", wav_path);
+            wav_path = NULL;
+            return;
+        }
+        wav_open = 1;
+        wav_rate = sample_rate;
+        wav_channels = num_channels;
+    }
+    if (wav_open == 1 && sample_rate == wav_rate && num_channels == wav_channels)
+        wav_writer_write_int16(num_frames * num_channels, data);
+}
+
+static void decoder_reset(void)
+{
+    sbc_decoder->configure(&sbc_decoder_context, SBC_MODE_STANDARD, &pcm_handler, NULL);
+}
 
 static const char * channel_mode_str(uint8_t m)
 {
@@ -91,6 +139,9 @@ static void a2dp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
         break;
     case A2DP_SUBEVENT_STREAM_STARTED:
         media_packets = media_bytes = media_last_report = 0;
+        pcm_frames = 0;
+        pcm_peak = 0;
+        decoder_reset();
         printf("[a2dp] STREAM STARTED\n");
         break;
     case A2DP_SUBEVENT_STREAM_SUSPENDED:
@@ -101,6 +152,7 @@ static void a2dp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
         break;
     case A2DP_SUBEVENT_STREAM_RELEASED:
         printf("[a2dp] stream released\n");
+        wav_finish();
         break;
     default:
         break;
@@ -113,15 +165,32 @@ static void a2dp_media_handler(uint8_t seid, uint8_t * packet, uint16_t size)
     (void) seid;
     media_packets++;
     media_bytes += size;
+
+    // RTP header (12 bytes + 4 per CSRC), then SBC payload header, then SBC frames
+    if (size < 13) return;
+    uint16_t pos = 12 + 4 * (packet[0] & 0x0f);
+    if (pos >= size || (packet[0] & 0x10) || (packet[pos] & 0x80)) return; // RTP extension / fragmented SBC: not handled
+    pos++;
+    sbc_decoder->decode_signed_16(&sbc_decoder_context, 0, packet + pos, size - pos);
+
     if (media_packets - media_last_report >= 100) {
         media_last_report = media_packets;
-        printf("[a2dp] media: %u packets, %u bytes (last packet %u bytes)\n", (unsigned) media_packets, (unsigned) media_bytes, size);
+        printf("[a2dp] media: %u packets, %u bytes, %u PCM frames, peak %d/32767\n", (unsigned) media_packets,
+               (unsigned) media_bytes, (unsigned) pcm_frames, pcm_peak);
+        pcm_peak = 0;
     }
-    (void) packet;
 }
 
 void a2dp_setup(void)
 {
+    sbc_decoder = btstack_sbc_decoder_bluedroid_init_instance(&sbc_decoder_context);
+    decoder_reset();
+    const char * e = getenv("BTSINK_WAV");
+    if (e && *e) {
+        wav_path = e;
+        atexit(&wav_finish);
+    }
+
     sdp_init();
     a2dp_sink_init();
     a2dp_sink_register_packet_handler(&a2dp_packet_handler);

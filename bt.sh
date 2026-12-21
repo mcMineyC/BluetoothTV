@@ -25,6 +25,7 @@
 #             BTSINK_UNTIL_REQUEST=1 (passive, wait for an incoming connection request, exit 30 s after),
 #             BTSINK_PAIR=aa:bb:cc:dd:ee:ff (S4: WE initiate pairing with that device, then exit),
 #             BTSINK_FORGET=1 (delete stored link keys first). Keys: /var/mobile/bt/btsink_<bdaddr>.tlv. -> out/recon/40-btsink.txt
+#   tone [secs] [hz]  S7a: AudioQueue sine on the box, no BT (TONE_SESSION=0 skips AudioSession) -> out/recon/50-tone.txt
 #   stty      read UART termios (opt-in: first step that opens the BT UART)
 #   all       ping verify backup recon extract   (NOT stty)
 #
@@ -144,13 +145,14 @@ cmd_recon2() {
   say "recon2 done -> $OUT/recon/2*.txt"
 }
 
-build_tool() { # build_tool <name>   (tools/<name>.c -> out/bin/<name>, fake-signed)
+build_tool() { # build_tool <name> [extra link flags]  (tools/<name>.c -> out/bin/<name>, fake-signed)
+  local name="$1"; shift
   [ -d "$SDK" ] || { say "SDK missing: $SDK (set JFTV, or run JellyfinTV/tools/setup-sdk.sh)"; return 1; }
   mkdir -p "$OUT/bin"
   clang -target armv7-apple-ios8.0 -isysroot "$SDK" -Os -g -Wall -Wno-deprecated-declarations \
-    -o "$OUT/bin/$1" "$HERE/tools/$1.c" -Wl,-w -Wl,-undefined,dynamic_lookup || return 1
-  ldid -S "$OUT/bin/$1" || return 1
-  say "built $OUT/bin/$1"
+    -o "$OUT/bin/$name" "$HERE/tools/$name.c" -Wl,-w -Wl,-undefined,dynamic_lookup "$@" || return 1
+  ldid -S "$OUT/bin/$name" || return 1
+  say "built $OUT/bin/$name"
 }
 
 push_tool() { # push_tool <name> -> /var/mobile/bt/<name>
@@ -367,6 +369,14 @@ rc=\$?; echo \"== exit \$rc (BTServer left unloaded)\"
   reload_hint
 }
 
+# tone [seconds] [hz]: S7a. CoreAudio/AudioQueue sine, no Bluetooth. Env TONE_SESSION=0, TONE_RATE.
+cmd_tone() {
+  build_tool tone -framework AudioToolbox -framework CoreFoundation && push_tool tone || return 1
+  mkdir -p "$OUT/recon"
+  local secs="${2:-5}" hz="${3:-440}"
+  run_t $((secs + 30)) "TONE_SESSION='${TONE_SESSION:-1}' TONE_RATE='${TONE_RATE:-44100}' /var/mobile/bt/tone $secs $hz 2>&1; echo \"== exit \$?\"" | tee "$OUT/recon/50-tone.txt"
+}
+
 # commit_stage <name>: after a stage finishes OK -> git add . && git commit -m "Stage <name> Complete"
 # --allow-empty so every completed run leaves a marker even if outputs are byte-identical.
 # A commit failure (e.g. no git user configured) is reported but never fails the stage.
@@ -405,6 +415,7 @@ case "$step" in
   btsink-build)  stage btsink-build cmd_btsink_build ;;
   btsink)        stage btsink cmd_btsink ;;
   stty)     stage stty cmd_stty ;;
+  tone)     stage tone cmd_tone "$@" ;;
   all)      stage ping cmd_ping && stage verify cmd_verify && stage backup cmd_backup \
               && stage recon cmd_recon && stage extract cmd_extract ;;
   *) awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "$0"; exit 1 ;;
