@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "btstack_config.h"
 
@@ -37,6 +38,9 @@
 #include "hci_transport.h"
 #include "hci_transport_h4.h"
 #include "l2cap.h"
+#include "btstack_tlv_posix.h"
+#include "btstack_util.h"
+#include "classic/btstack_link_key_db_tlv.h"
 
 // Class of Device: service class Rendering (0x20000) + Audio (0x200000), major Audio/Video (0x0400), minor Loudspeaker (0x14)
 #define COD_AUDIO_SINK 0x200414u
@@ -66,6 +70,15 @@ static btstack_timer_source_t                 grace_timer;
 static int                                    until_request;
 static int                                    grace_armed;
 static const char *                           local_name = "Apple TV (BT sink)";
+
+// pairing (S3 sink side, S4 source side). Link keys live in a TLV file so bonds survive restarts.
+static btstack_tlv_posix_t                    tlv_context;
+static const btstack_tlv_t *                  tlv_impl;
+static const char *                           state_dir = "/var/mobile/bt";
+static bd_addr_t                              pair_target;
+static int                                    pair_requested;
+static int                                    forget_keys;
+static btstack_timer_source_t                 bond_exit_timer;
 
 static hci_transport_config_uart_t transport_config = {
     .type          = HCI_TRANSPORT_CONFIG_UART,
@@ -150,10 +163,40 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t * pack
             printf("BTstack up and running on %s\n", bd_addr_to_str(addr));
             printf("[gap] name=\"%s\" cod=0x%06x discoverable+connectable\n", local_name, COD_AUDIO_SINK);
             if (scan_enabled) start_inquiry();
+
+            // persistent link-key store
+            static char tlv_path[128];
+            snprintf(tlv_path, sizeof tlv_path, "%s/btsink_%s.tlv", state_dir, bd_addr_to_str_with_delimiter(addr, '-'));
+            if (forget_keys) printf("[pair] BTSINK_FORGET=1: %s %s\n", tlv_path, unlink(tlv_path) == 0 ? "deleted" : "not present");
+            tlv_impl = btstack_tlv_posix_init_instance(&tlv_context, tlv_path);
+            btstack_tlv_set_instance(tlv_impl, &tlv_context);
+            hci_set_link_key_db(btstack_link_key_db_tlv_get_instance(tlv_impl, &tlv_context));
+            printf("[pair] link key store %s\n", tlv_path);
+            {
+                btstack_link_key_iterator_t it;
+                bd_addr_t ka;
+                link_key_t kk;
+                link_key_type_t kt;
+                int n = 0;
+                if (gap_link_key_iterator_init(&it)) {
+                    while (gap_link_key_iterator_get_next(&it, ka, kk, &kt)) {
+                        printf("[pair] bonded: %s (key type %d)\n", bd_addr_to_str(ka), (int) kt);
+                        n++;
+                    }
+                    gap_link_key_iterator_done(&it);
+                }
+                printf("[pair] %d bonded device(s)\n", n);
+            }
+            if (pair_requested) {
+                printf("[pair] we initiate: dedicated bonding with %s (put it in pairing mode)\n", bd_addr_to_str(pair_target));
+                int r = gap_dedicated_bonding(pair_target, 0);
+                if (r) printf("[pair] gap_dedicated_bonding returned %d\n", r);
+            }
             break;
         }
         case HCI_STATE_OFF:
             printf("HCI off, bye\n");
+            btstack_tlv_posix_deinit(&tlv_context);
             exit(0);
             break;
         default:
@@ -191,9 +234,9 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t * pack
         if (until_request && !grace_armed) {
             // got what we waited for; linger so the rest of the attempt (pairing, SDP) shows in the log, then exit
             grace_armed = 1;
-            printf("[conn] request seen, exiting in 15 s\n");
+            printf("[conn] request seen, exiting in 30 s (time to finish pairing)\n");
             btstack_run_loop_set_timer_handler(&grace_timer, &quit_handler);
-            btstack_run_loop_set_timer(&grace_timer, 15000);
+            btstack_run_loop_set_timer(&grace_timer, 30000);
             btstack_run_loop_add_timer(&grace_timer);
         }
         break;
@@ -203,6 +246,50 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t * pack
         hci_event_connection_complete_get_bd_addr(packet, addr);
         printf("[conn] complete %s status=%u handle=0x%04x\n", bd_addr_to_str(addr), hci_event_connection_complete_get_status(packet),
                hci_event_connection_complete_get_connection_handle(packet));
+        break;
+    }
+    case HCI_EVENT_PIN_CODE_REQUEST: {
+        // legacy (non-SSP) peers: fixed PIN
+        bd_addr_t addr;
+        hci_event_pin_code_request_get_bd_addr(packet, addr);
+        printf("[pair] PIN requested by %s, answering 0000\n", bd_addr_to_str(addr));
+        gap_pin_code_response(addr, "0000");
+        break;
+    }
+    case HCI_EVENT_USER_CONFIRMATION_REQUEST: {
+        bd_addr_t addr;
+        hci_event_user_confirmation_request_get_bd_addr(packet, addr);
+        printf("[pair] confirmation request from %s (auto-accept is on)\n", bd_addr_to_str(addr));
+        break;
+    }
+    case GAP_EVENT_PAIRING_STARTED: {
+        bd_addr_t addr;
+        gap_event_pairing_started_get_bd_addr(packet, addr);
+        printf("[pair] started with %s ssp=%u initiator=%u\n", bd_addr_to_str(addr), gap_event_pairing_started_get_ssp(packet),
+               gap_event_pairing_started_get_initiator(packet));
+        break;
+    }
+    case GAP_EVENT_PAIRING_COMPLETE: {
+        bd_addr_t addr;
+        gap_event_pairing_complete_get_bd_addr(packet, addr);
+        printf("[pair] complete with %s status=0x%02x%s\n", bd_addr_to_str(addr), gap_event_pairing_complete_get_status(packet),
+               gap_event_pairing_complete_get_status(packet) == 0 ? " (BONDED)" : " (FAILED)");
+        break;
+    }
+    case HCI_EVENT_LINK_KEY_NOTIFICATION: {
+        bd_addr_t addr;
+        reverse_bd_addr(&packet[2], addr); // event layout: type, len, bd_addr(6, little endian), key(16), key type
+        printf("[pair] link key issued for %s (stored in TLV)\n", bd_addr_to_str(addr));
+        break;
+    }
+    case GAP_EVENT_DEDICATED_BONDING_COMPLETED: {
+        bd_addr_t addr;
+        gap_event_dedicated_bonding_completed_get_address(packet, addr);
+        uint8_t st = gap_event_dedicated_bonding_completed_get_status(packet);
+        printf("[pair] dedicated bonding with %s status=0x%02x%s\n", bd_addr_to_str(addr), st, st == 0 ? " (BONDED)" : " (FAILED)");
+        btstack_run_loop_set_timer_handler(&bond_exit_timer, &quit_handler);
+        btstack_run_loop_set_timer(&bond_exit_timer, 3000);
+        btstack_run_loop_add_timer(&bond_exit_timer);
         break;
     }
     case HCI_EVENT_DISCONNECTION_COMPLETE:
@@ -243,6 +330,15 @@ int main(int argc, const char * argv[])
         if (argc <= 1) seconds = 600;
     }
     if ((e = getenv("BTSINK_SCAN")) && *e == '1') scan_enabled = 1;
+    if ((e = getenv("BTSINK_DIR")) && *e) state_dir = e;
+    if ((e = getenv("BTSINK_FORGET")) && *e == '1') forget_keys = 1;
+    if ((e = getenv("BTSINK_PAIR")) && *e) {
+        // S4: we initiate pairing with this BD_ADDR (xx:xx:xx:xx:xx:xx), then exit
+        if (!sscanf_bd_addr(e, pair_target)) { printf("bad BTSINK_PAIR address '%s'\n", e); return 1; }
+        pair_requested = 1;
+        scan_enabled = 0;
+        until_request = 0;
+    }
     if ((e = getenv("BTSINK_BAUD")) && atoi(e) > 0) transport_config.baudrate_init = (uint32_t) atoi(e);
     setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -255,6 +351,13 @@ int main(int argc, const char * argv[])
 
     hci_event_callback_registration.callback = &packet_handler;
     hci_add_event_handler(&hci_event_callback_registration);
+
+    // S3: Secure Simple Pairing, just works, bondable, auto-accept
+    gap_ssp_set_enable(1);
+    gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
+    gap_ssp_set_authentication_requirement(SSP_IO_AUTHREQ_MITM_PROTECTION_NOT_REQUIRED_GENERAL_BONDING);
+    gap_ssp_set_auto_accept(1);
+    gap_set_bondable_mode(1);
 
     gap_set_local_name(local_name);
     gap_set_class_of_device(COD_AUDIO_SINK);

@@ -22,7 +22,9 @@
 #   btsink-build   cross-compile btsink (BTstack + btsink/*.c) -> out/bin/btsink
 #   btsink    UNLOADS BTServer (left unloaded); runs btsink: discoverable + inquiry scan (S2).
 #             env BTSINK_SECS (60; 600 with UNTIL_REQUEST), BTSINK_NAME, BTSINK_SCAN=0|1, BTSINK_HCIDUMP=1,
-#             BTSINK_UNTIL_REQUEST=1 (passive, wait for an incoming connection request, exit 15 s after). -> out/recon/40-btsink.txt
+#             BTSINK_UNTIL_REQUEST=1 (passive, wait for an incoming connection request, exit 30 s after),
+#             BTSINK_PAIR=aa:bb:cc:dd:ee:ff (S4: WE initiate pairing with that device, then exit),
+#             BTSINK_FORGET=1 (delete stored link keys first). Keys: /var/mobile/bt/btsink_<bdaddr>.tlv. -> out/recon/40-btsink.txt
 #   stty      read UART termios (opt-in: first step that opens the BT UART)
 #   all       ping verify backup recon extract   (NOT stty)
 #
@@ -152,7 +154,8 @@ build_tool() { # build_tool <name>   (tools/<name>.c -> out/bin/<name>, fake-sig
 }
 
 push_tool() { # push_tool <name> -> /var/mobile/bt/<name>
-  run "mkdir -p /var/mobile/bt && cat > /var/mobile/bt/$1 && chmod 755 /var/mobile/bt/$1" < "$OUT/bin/$1" \
+  # rm first: overwriting a previously-run binary in place keeps its inode and iOS then SIGKILLs it (stale cached code signature)
+  run "mkdir -p /var/mobile/bt && rm -f /var/mobile/bt/$1 && cat > /var/mobile/bt/$1 && chmod 755 /var/mobile/bt/$1" < "$OUT/bin/$1" \
     && say "pushed /var/mobile/bt/$1"
 }
 
@@ -358,8 +361,9 @@ cmd_btsink() {
   [ "${BTSINK_UNTIL_REQUEST:-0}" = 1 ] && secs="${BTSINK_SECS:-600}"
   run_t $((secs + 40)) "P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
 launchctl unload \$P 2>&1; killall btsink 2>/dev/null; sleep 2
-BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN='${BTSINK_SCAN:-}' BTSINK_UNTIL_REQUEST='${BTSINK_UNTIL_REQUEST:-0}' BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' /var/mobile/bt/btsink $secs 2>&1
-echo \"== exit \$? (BTServer left unloaded)\"" | tee "$OUT/recon/40-btsink.txt"
+BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN='${BTSINK_SCAN:-}' BTSINK_UNTIL_REQUEST='${BTSINK_UNTIL_REQUEST:-0}' BTSINK_PAIR='${BTSINK_PAIR:-}' BTSINK_FORGET='${BTSINK_FORGET:-0}' BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' /var/mobile/bt/btsink $secs 2>&1
+rc=\$?; echo \"== exit \$rc (BTServer left unloaded)\"
+[ \$rc -ge 128 ] && { echo \"== killed by signal \$((rc-128)); ls + dmesg tail:\"; ls -l /var/mobile/bt/btsink; dmesg 2>&1 | tail -15; }" | tee "$OUT/recon/40-btsink.txt"
   reload_hint
 }
 
