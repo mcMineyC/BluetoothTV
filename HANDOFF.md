@@ -9,9 +9,9 @@ Tags used below: **[device]** observed on the box, **[disasm]** read from `otool
 - Stock iOS stack on this box is **A2DP source only**. No sink. Can't be switched on. [device + disasm, string-level]
 - The BT controller is a **Broadcom (BCM4334 family) with firmware already loaded and working**. We don't need to extract or load firmware. [device]
 - We found the **exact recipe Apple's own BlueTool uses to talk HCI to the chip** (ctl socket, termios 3 Mbaud, hold `/dev/btwake`, H4). [device, `out/recon/33-trace.txt`]
-- `tools/hci_probe.c` was rewritten to replay that recipe. It passes against a fake controller on Linux. **It has not been run on the box yet. Run `bash bt.sh link` first.** [unverified]
+- `tools/hci_probe.c` replays that recipe from our own process, and **`bash bt.sh link` passed: 6/6 read-only HCI commands answered** (`out/recon/34-link.txt`). We now have a working HCI transport that is not Apple's code. [device]
 - Remaining work to a real receiver: HCI transport for a Bluetooth stack (BTstack is the candidate), A2DP sink + SBC decode, **audio output path (completely unexplored)**, pairing, persistence.
-- `com.apple.BTServer` was left **unloaded** at the user's request (not using BT for anything). `link` leaves it unloaded. Reload command in section 9.
+- `com.apple.BTServer` is **unloaded** at the user's request (BT not otherwise in use). **No stage reloads it**; each unloading stage prints the reload command, also in section 11.
 
 ## 2. Target hardware and software
 
@@ -24,7 +24,9 @@ Tags used below: **[device]** observed on the box, **[disasm]** read from `otool
 | Missing on box | `lsof`, `strings`, `ioreg`, any compiler | `recon/05-bins.txt` |
 | BT chip | Broadcom. Wi-Fi firmware dir is `4334b1`, so BCM4334 family. Exact module vendor (Murata/USI/TDK) **unknown** | `/usr/share/firmware/wifi/4334b1`, `recon/32` |
 | BT controller identity | manufacturer 0x000f (Broadcom), HCI version 7 (4.1), LMP version 7, LMP subversion 0x410D, HCI revision wire bytes `59 09` = 0x0959 (BlueTool prints it as 0x5909) | `recon/32`, `33` |
-| BD_ADDR | `6c:94:f8:ec:7d:c2` | `recon/32`, `33` |
+| BD_ADDR | `6c:94:f8:ec:7d:c2` | `recon/32`, `33`, `34` |
+| Controller buffers | ACL max 1021 bytes x 8 packets, SCO max 192 bytes x 1 packet | `recon/34` |
+| Controller name | "Apple TV" (left over from BTServer's init) | `recon/34` |
 | Audio frameworks present | AudioToolbox, CoreAudio, AudioUnit, AVFoundation, CoreMedia; private: AirPlayReceiver, BTLEAudioController, Celestial, MediaRemote; daemon `mediaserverd` | `recon/11-audio-fw.txt` |
 | RAM | not measured (do not assume) | |
 
@@ -70,6 +72,17 @@ What the experiments isolate:
 - **Wrong baud (9600), no wake, our own probe** (`recon/31`): silence. Whether baud alone would have broken it was **not isolated**.
 - **3 Mbaud + wake** (`t2` and the trace): full replies.
 - The chip does not need a boot/firmware step if it is already up. **After a cold reboot it may need one** (`BlueTool -F boot`, [unverified]).
+- **Our own process (`link`)**: same recipe, 6/6 replies, first try. So the 9600-baud/no-wake setup was what silenced the first probe. Which of the two mattered individually is still not isolated.
+
+### 4b. What the controller told us (`out/recon/34-link.txt`)
+
+- Termios: 9600 at connect. After our set, `cflag` reads back `0x30300` (CS8 + RTS/CTS), not the `0x38b00` we wrote. The driver does not echo CREAD/CLOCAL. Cosmetic: commands work. Baud reads back as 3,000,000.
+- Version: HCI 4.1, LMP 4.1, Broadcom, revision 0x0959, LMP subversion 0x410D.
+- Buffers: ACL 1021 bytes x 8 packets, SCO 192 bytes x 1 packet.
+- **The controller still had its name "Apple TV" set.** BTServer's init state persists in controller RAM, so assume the controller is not clean. A new stack should start with `HCI_Reset`. [inference]
+- LMP features page 0 = `bf fe cf fe db ff 7b 87`. My decode, **from memory of the Core spec and not re-checked against it**: BR/EDR supported, 3- and 5-slot packets, EDR ACL 2 and 3 Mb/s (including 3- and 5-slot EDR), role switch, sniff and sniff subrating, AFH, Secure Simple Pairing, extended inquiry response, non-flushable packet boundary flag, LE supported with simultaneous LE and BR/EDR. Hold mode and park state: not supported (irrelevant for A2DP).
+- Supported-commands bitmap (64 bytes) is in the log. **Not decoded.**
+- Net: nothing seen at the controller level blocks A2DP sink.
 
 ## 5. Repository layout and tooling
 
@@ -80,8 +93,8 @@ tools/analyze_bluetool.py offline Mach-O analysis: HCD chain scan, string dumps,
 tools/probe_ctl.c         connect-only probe of the ctl (superseded by hci_probe, kept as a record)
 tools/hci_probe.c         the bring-up recipe + 6 read-only HCI commands + H4 parser/decoders
 tools/trace.c             DYLD_INSERT_LIBRARIES syscall tracer (open/socket/connect/ioctl/sockopt/read/write...)
-BlueTool, BTServer        copies pulled from the box (md5 verified equal). Gitignored.
-out/                      outputs. recon logs and small analysis files are tracked; the rest is gitignored.
+BlueTool, BTServer        copies pulled from the box (md5 verified equal). Tracked.
+out/                      all outputs (recon logs, disassembly, HCD blobs, backups, built binaries). Tracked.
 ```
 
 Toolchain (from `~/Developer/JellyfinTV`): `clang -target armv7-apple-ios8.0 -isysroot $JFTV/vendor/sdk/iPhoneOS9.3.sdk`, then `ldid -S` (fake sign). Link with `-Wl,-undefined,dynamic_lookup`: the patched SDK has no stub exporting `memcpy`, and without that flag `hci_probe` fails to link. Tools are pushed to `/var/mobile/bt/` on the box.
@@ -97,20 +110,20 @@ Toolchain (from `~/Developer/JellyfinTV`): `clang -target armv7-apple-ios8.0 -is
 | `recon2` | `/etc/bluetool`, kexts, otool imports, uart strings | untouched | yes | `out/recon/20..25` |
 | `disasm` | `otool -tvV` + callers of `socket/connect/ioctl` | untouched | yes | `out/*.s`, `out/*callers.txt` |
 | `probe` | connect-only ctl probe | loaded | yes | `out/recon/30` |
-| `hci` | unload, run `hci_probe`, reload | reloads on exit | yes, **but with the old probe** | `out/recon/31` |
-| `bluetool` | unload, drive Apple's BlueTool CLI vs `hci_probe`, reload | reloads on exit | yes, old probe | `out/recon/32` |
-| `trace` | unload, BlueTool + `trace.dylib`, reload | reloads on exit | yes | `out/recon/33` |
-| `link` | unload, run new `hci_probe`, **leave unloaded** | **left unloaded** | **NOT YET RUN** | `out/recon/34-link.txt` |
+| `hci` | unload, run `hci_probe` | **left unloaded** | yes, with the old probe (`31` predates the rewrite) | `out/recon/31` |
+| `bluetool` | unload, drive Apple's BlueTool CLI vs `hci_probe` | **left unloaded** | yes, old probe | `out/recon/32` |
+| `trace` | unload, BlueTool + `trace.dylib` | **left unloaded** | yes | `out/recon/33` |
+| `link` | unload, run new `hci_probe`, **leave unloaded** | **left unloaded** | yes, **6/6 commands OK** | `out/recon/34-link.txt` |
 | `extract` | offline analysis of local binaries | n/a | n/a | `out/hcd*`, strings, help |
 | `stty` | termios peek on the tty path | loaded | yes, useless (`EBUSY`) | `out/recon/13` |
 | `all` | ping, verify, backup, recon, extract | untouched | yes | |
 
-`hci` and `bluetool` now push the **new** `hci_probe`, so re-running them doubles as a regression check.
+`hci` and `bluetool` now push the **new** `hci_probe`, so re-running them doubles as a regression check. **No stage reloads BTServer.** `hci`, `bluetool`, `trace` and `link` all leave it unloaded and print the reload command when they finish.
 
 ### Git behavior
 After each stage that returns success, `bt.sh` runs `git add . && git commit -m "Stage <name> Complete"` (`--allow-empty`, so a rerun still leaves a marker; a failed commit, such as no git identity, is reported but does not fail the stage). `all` commits once per sub-stage.
 - "Complete" means the script **ran to the end**. Stages ending in `| tee` return tee's status, so a stage whose remote part failed still counts as complete. **Read the output file.**
-- `.gitignore` excludes Apple's binaries, firmware blobs, disassembly and the full strings dump. Tracked evidence (`out/recon/*`, `out/BlueTool.help.txt`, `*callers.txt`) contains short excerpts of Apple binaries and **this box's BD_ADDR and other identifiers. Review before pushing anywhere public.**
+- **The repo tracks every file** (`.gitignore` is intentionally empty): Apple's `BlueTool`/`BTServer`, the Broadcom firmware blobs in `out/hcd/`, full disassembly (`out/BTServer.s` is about 17 MB), backups and built binaries, plus logs containing **this box's BD_ADDR and other identifiers.** Keep the repo private, or review it before publishing: it redistributes Apple and Broadcom code. If a file approaches hosting limits (GitHub warns at 50 MB and blocks at 100 MB), that is the first thing to revisit. Files like `.DS_Store` are tracked too.
 
 ## 6. Evidence index
 
@@ -139,24 +152,23 @@ After each stage that returns success, `bt.sh` runs `git add . && git commit -m 
 
 ## 8. Known limitations and risks
 
-1. **`link` has not run on the device.** The rewritten `hci_probe` is only tested against a fake controller on Linux (6/6 commands decode, including 1-byte trickle reads). Unverified: iOS build output behavior, `recv` with exact-count reads on the ctl, one 4-byte `send` instead of BlueTool's four 1-byte writes.
+1. **Our transport is proven only for a short, single session.** `link` ran for a few seconds: 6 command/event round trips. Not yet exercised: **ACL data packets**, long-running operation, behavior after the chip sleeps, close-and-reconnect, and whether a one-shot 4-byte `send` is always accepted (it worked here).
 2. **BTServer's own init sequence is unknown.** BlueTool only did `hci info`. BTServer presumably sends event masks, SSP mode, class of device, name, LE setup and possibly Broadcom vendor commands. A new stack will send its own, but Broadcom-specific needs (sleep/LPM parameters, PCM/I2S, SCO routing) are **[unverified]**. We hold `/dev/btwake`, so LPM should not bite while running.
 3. **Cold-boot behavior is unknown.** The chip may be unpowered or unloaded until BlueTool's `boot` script runs. `BlueTool -F boot` is assumed to do that, never run.
 4. **Audio output is completely unexplored.** Frameworks exist (AudioToolbox, CoreAudio, AVFoundation, Celestial, `mediaserverd`, private AirPlayReceiver). Whether a root launchd daemon can play PCM to HDMI/optical, and how routing is chosen, is unknown.
 5. **SBC decoding is not in Apple's stack.** We must bring our own decoder (BTstack's bundled decoder or libsbc) built for armv7.
-6. **BR/EDR and feature coverage unread.** Controller is HCI 4.1 so BR/EDR A2DP should be possible, but `hci_probe`'s features, supported-commands and buffer-size reads have not run on the device yet.
+6. **Feature bits were decoded from memory** of the Core spec (section 4b) and the supported-commands bitmap is not decoded. Before relying on a specific bit (for example SSP or EDR), check it against the spec.
 7. **BTstack licensing:** it has non-commercial/commercial license terms. **Check the current terms before committing to it.**
 8. **Wi-Fi/BT coexistence:** it is a combo chip on 2.4 GHz. Streaming over Wi-Fi at the same time may stutter. Untested.
 9. **Not persistent.** `launchctl unload` without `-w` should not survive a reboot (BTServer would come back and grab the ctl). A real solution needs BTServer disabled persistently and our daemon started by launchd. Neither is done. [inference]
-10. **Remote-run safety:** the box-side reload of BTServer is an `EXIT HUP INT TERM` trap in a shell script. It appears to work (BTServer's pid changed from 115 to 5021 between two `hci` runs, see the `before` lists in `recon/31`), but it was never tested by killing ssh mid-run. `run_t` kills the local ssh client but can leave remote processes and orphan `sleep`s.
+10. **No stage reloads BTServer.** Each unloading stage (`hci`, `bluetool`, `trace`, `link`) leaves it unloaded and prints the reload command at the end. If ssh drops mid-run there is nothing to restore, because the state is already "unloaded". `run_t` kills the local ssh client but can leave remote processes and orphan `sleep`s.
 11. **`DYLD_INSERT_LIBRARIES` worked on BlueTool** with a fake-signed dylib. Not tried on BTServer. BTServer is launchd-managed and may refuse to run standalone.
 12. **No `lsof` on the box**, so "who holds the ctl" is inferred (BTServer holds it: connect gives `EBUSY` before unload, succeeds after).
 13. Default credentials `root/alpine`, tools left in `/var/mobile/bt/`.
 
 ## 9. Next steps (in order)
 
-0. **`bash bt.sh link`.** Expect `RESULT: 6 commands OK` in `out/recon/34-link.txt`. Read buffer sizes, features and supported commands for the stack config (ACL MTU, EDR, SSP support).
-   - If it fails: check `connect` errno (EBUSY = BTServer still loaded), termios readback after set, wake open result. Re-run `bash bt.sh bluetool` for a side-by-side with Apple's tool.
+0. **Done: `bash bt.sh link`** passed 6/6 (section 4b). If a later change breaks it, re-run `link` first; `bluetool` gives a side-by-side with Apple's own tool.
 1. **Audio-out feasibility, independent of Bluetooth.** Add a small `tools/tone.c` using AudioQueue or AudioUnit from the iPhoneOS 9.3 SDK. Run it as root from the shell, then from a launchd job. Does a tone come out of HDMI/optical? What decides the route (Celestial, `mediaserverd`, AirPlayReceiver)? This is the biggest unknown and could kill the project, so do it early. Add as stage `tone`.
 2. **Capture BTServer's init** (optional but valuable): trace which HCI commands it sends after boot and which BlueTool scripts it asks for (`boot`, `deepsleep`). Increase the hex cap in `trace.c` (now 48 bytes) for writes. Try `DYLD_INSERT_LIBRARIES` via a copied launchd plist with a different label and `EnvironmentVariables`.
 3. **Test cold-boot bring-up:** with BTServer unloaded, run `BlueTool -F boot` (or `BT_BOOT=1 bash bt.sh bluetool`), then `hci_probe`. Needed so our daemon can start the chip without BTServer.
@@ -178,7 +190,7 @@ After each stage that returns success, `bt.sh` runs `git add . && git commit -m 
 ## 11. Recovery cheat sheet
 
 ```sh
-# reload Apple's BT stack (BTServer is currently left UNLOADED by `bt.sh link`)
+# reload Apple's BT stack (no bt.sh stage does this; each unloading stage prints this command)
 sh tools/atv.sh 192.168.1.67 'launchctl load /System/Library/LaunchDaemons/com.apple.BTServer.plist'
 # who is running
 sh tools/atv.sh 192.168.1.67 'ps aux | grep -E "BlueTool|BTServer" | grep -v grep'

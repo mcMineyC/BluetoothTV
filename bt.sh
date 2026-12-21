@@ -18,6 +18,10 @@
 #             every open/ioctl/setsockopt/read/write it does. Asks for confirmation.
 #   link      same unload; runs hci_probe with no confirmation prompt.
 #   extract   offline analysis of local BlueTool/BTServer -> out/ (HCD blobs, strings)
+#   btstack-fetch  clone BTstack (pinned) into vendor/btstack
+#   btsink-build   cross-compile btsink (BTstack + btsink/*.c) -> out/bin/btsink
+#   btsink    UNLOADS BTServer (left unloaded); runs btsink: discoverable + inquiry scan (S2).
+#             env BTSINK_SECS (60), BTSINK_NAME, BTSINK_SCAN=0, BTSINK_HCIDUMP=1. -> out/recon/40-btsink.txt
 #   stty      read UART termios (opt-in: first step that opens the BT UART)
 #   all       ping verify backup recon extract   (NOT stty)
 #
@@ -301,6 +305,62 @@ cmd_extract() {
   "$PY" "$HERE/tools/analyze_bluetool.py" --bluetool "$BLUETOOL" --btserver "$BTSERVER" --out "$OUT"
 }
 
+# ---- A2DP sink port (BTstack). See A2DP_SINK_PROGRESS.md ----
+BTSTACK_COMMIT=8084741
+VENDOR="$HERE/vendor/btstack"
+
+cmd_btstack_fetch() {
+  command -v git >/dev/null || { say "git missing"; return 1; }
+  if [ -d "$VENDOR/src" ]; then say "vendor/btstack present ($(cat "$VENDOR/../BTSTACK_COMMIT" 2>/dev/null))"; return 0; fi
+  mkdir -p "$HERE/vendor"
+  git clone -q https://github.com/bluekitchen/btstack.git "$VENDOR" || return 1
+  git -C "$VENDOR" checkout -q "$BTSTACK_COMMIT" || return 1
+  git -C "$VENDOR" rev-parse HEAD > "$HERE/vendor/BTSTACK_COMMIT"
+  rm -rf "$VENDOR/.git"   # keep it a plain tree so this repo's 'git add .' does not make a gitlink
+  say "fetched BTstack $(cat "$HERE/vendor/BTSTACK_COMMIT") (personal/non-commercial license, see vendor/btstack/LICENSE)"
+}
+
+cmd_btsink_build() {
+  cmd_btstack_fetch || return 1
+  [ -d "$SDK" ] || { say "SDK missing: $SDK"; return 1; }
+  local obj="$OUT/btsink-obj" f o objs="" rc=0
+  mkdir -p "$obj" "$OUT/bin"
+  local CF="-target armv7-apple-ios8.0 -isysroot $SDK -Os -g -std=gnu99 -Wall -Wno-unused -Wno-deprecated-declarations -include $HERE/btsink/ios_compat.h \
+    -I$HERE/btsink -I$VENDOR/src -I$VENDOR/src/classic -I$VENDOR/platform/posix -I$VENDOR/platform/embedded"
+  while read -r f; do
+    case "$f" in ''|'#'*) continue ;; esac
+    o="$obj/$(basename "$f").o"; objs="$objs $o"
+    # shellcheck disable=SC2086
+    clang $CF -c "$VENDOR/$f" -o "$o" || rc=1
+  done < "$HERE/btsink/sources.txt"
+  for f in btsink_main btstack_uart_ctl; do
+    # shellcheck disable=SC2086
+    clang $CF -c "$HERE/btsink/$f.c" -o "$obj/$f.o" || rc=1; objs="$objs $obj/$f.o"
+  done
+  [ "$rc" = 0 ] || { say "compile errors above"; return 1; }
+  # shellcheck disable=SC2086
+  clang -target armv7-apple-ios8.0 -isysroot "$SDK" $objs -o "$OUT/bin/btsink" -Wl,-w -Wl,-undefined,dynamic_lookup || return 1
+  ldid -S "$OUT/bin/btsink" || return 1
+  say "built $OUT/bin/btsink"
+}
+
+# btsink [seconds]: UNLOADS BTServer (left unloaded), runs the S2 scan/discoverable daemon.
+cmd_btsink() {
+  say "UNLOADS com.apple.BTServer (left unloaded) and runs btsink: discoverable as '${BTSINK_NAME:-Apple TV (BT sink)}' + inquiry scan for ${BTSINK_SECS:-60}s."
+  if [ "${HCI_YES:-}" != 1 ]; then
+    read -r -p "Proceed? [y/N] " ans
+    case "$ans" in y|Y) ;; *) say aborted; return 1 ;; esac
+  fi
+  cmd_btsink_build && push_tool btsink || return 1
+  mkdir -p "$OUT/recon"
+  local secs="${BTSINK_SECS:-60}"
+  run_t $((secs + 40)) "P=/System/Library/LaunchDaemons/com.apple.BTServer.plist
+launchctl unload \$P 2>&1; sleep 2
+BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN='${BTSINK_SCAN:-1}' BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' /var/mobile/bt/btsink $secs 2>&1
+echo \"== exit \$? (BTServer left unloaded)\"" | tee "$OUT/recon/40-btsink.txt"
+  reload_hint
+}
+
 # commit_stage <name>: after a stage finishes OK -> git add . && git commit -m "Stage <name> Complete"
 # --allow-empty so every completed run leaves a marker even if outputs are byte-identical.
 # A commit failure (e.g. no git user configured) is reported but never fails the stage.
@@ -335,6 +395,9 @@ case "$step" in
   trace)    stage trace cmd_trace ;;
   link)     stage link cmd_link ;;
   extract)  stage extract cmd_extract ;;
+  btstack-fetch) stage btstack-fetch cmd_btstack_fetch ;;
+  btsink-build)  stage btsink-build cmd_btsink_build ;;
+  btsink)        stage btsink cmd_btsink ;;
   stty)     stage stty cmd_stty ;;
   all)      stage ping cmd_ping && stage verify cmd_verify && stage backup cmd_backup \
               && stage recon cmd_recon && stage extract cmd_extract ;;
