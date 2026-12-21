@@ -341,7 +341,7 @@ cmd_btsink_build() {
     # shellcheck disable=SC2086
     clang $CF -c "$VENDOR/$f" -o "$o" || rc=1
   done < "$HERE/btsink/sources.txt"
-  for f in btsink_main btstack_uart_ctl a2dp audio_out media_ctl; do
+  for f in btsink_main btstack_uart_ctl a2dp audio_out media_ctl device_ctl; do
     # shellcheck disable=SC2086
     clang $CF -c "$HERE/btsink/$f.c" -o "$obj/$f.o" || rc=1; objs="$objs $obj/$f.o"
   done
@@ -352,8 +352,8 @@ cmd_btsink_build() {
   # AudioToolbox / CoreFoundation stubs do not export (mem*/str* are libSystem but missing from the patched stubs).
   local undef
   undef="$(comm -23 <(nm -u "$OUT/bin/btsink" | awk '{print $NF}' | sort -u) \
-    <(cat "$SDK"/usr/lib/libSystem.tbd "$SDK"/usr/lib/system/*.tbd "$SDK"/System/Library/Frameworks/{AudioToolbox,CoreFoundation}.framework/*.tbd 2>/dev/null \
-      | tr ',[] ' '\n' | grep '^_' | sort -u) | grep -vE '^(_mem(cmp|cpy|move|set)|_str(n?cmp)|dyld_stub_binder)$' || true)"
+    <(cat "$SDK"/usr/lib/libSystem.tbd "$SDK"/usr/lib/system/*.tbd "$SDK"/System/Library/Frameworks/AudioToolbox.framework/*.tbd "$SDK"/System/Library/Frameworks/CoreFoundation.framework/*.tbd 2>/dev/null \
+      | tr ',[] ' '\n' | grep '^_' | sort -u) | grep -vE '^(_mem(cmp|cpy|move|set)|_str(n?cmp|r?chr|cspn)|dyld_stub_binder)$' || true)"
   [ -z "$undef" ] || { say "undefined symbols (missing source in sources.txt?):"; echo "$undef"; return 1; }
   ldid -S "$OUT/bin/btsink" || return 1
   say "built $OUT/bin/btsink"

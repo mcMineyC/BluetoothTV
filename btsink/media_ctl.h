@@ -10,6 +10,8 @@
 //  - <state_dir>/nowplaying.json   rewritten atomically (tmp + rename) on every change, see write_state()
 //  - <state_dir>/btsink.cmd        FIFO, one command per line:
 //        play | pause | toggle | stop | next | prev | vol <0..127> | refresh
+//        and the device commands of device_ctl.h (power, discoverable, pairing, name, scan, pair, connect,
+//        disconnect, forget, pair-accept, pair-reject, state)
 // Call media_ctl_setup() after a2dp_setup() (it registers SDP records), before power on.
 
 void media_ctl_setup(const char * state_dir);

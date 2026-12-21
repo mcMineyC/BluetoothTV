@@ -25,6 +25,7 @@
 #include "wav_util.h"
 #include "audio_out.h"
 #include "media_ctl.h"
+#include "device_ctl.h"
 #include "classic/sdp_server.h"
 #include "classic/sdp_util.h"
 #include "gap.h"
@@ -115,6 +116,7 @@ static void a2dp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
                a2dp_subevent_signaling_connection_established_get_status(packet),
                a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet));
         if (a2dp_subevent_signaling_connection_established_get_status(packet) == 0) media_ctl_a2dp_connected(addr);
+        device_ctl_a2dp_signalling(addr, a2dp_subevent_signaling_connection_established_get_status(packet));
         break;
     }
     case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:

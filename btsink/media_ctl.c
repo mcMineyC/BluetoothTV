@@ -35,6 +35,7 @@
 
 #include "audio_out.h"
 #include "media_ctl.h"
+#include "device_ctl.h"
 
 static uint8_t sdp_controller_record[200];
 static uint8_t sdp_target_record[200];
@@ -49,7 +50,7 @@ static btstack_timer_source_t connect_timer, poll_timer;
 static char state_path[256], cmd_path[256];
 static btstack_data_source_t cmd_ds;
 static int cmd_fd = -1, cmd_keep_fd = -1;
-static char cmd_line[128];
+static char cmd_line[160];
 static int cmd_len;
 
 // now-playing state
@@ -159,6 +160,7 @@ static void run_command(char * c)
     size_t n = strlen(c);
     while (n && (c[n - 1] == '\r' || c[n - 1] == ' ')) c[--n] = 0;
     if (!n) return;
+    if (device_ctl_command(c)) return;   // power, discoverable, scan, pair, connect, ... (device_ctl.c)
     uint8_t st = ERROR_CODE_SUCCESS;
     if (!avrcp_cid && strcmp(c, "refresh") != 0) { printf("[ctl] '%s' ignored: no AVRCP connection\n", c); return; }
     if (!strcmp(c, "play")) st = avrcp_controller_play(avrcp_cid);
