@@ -31,8 +31,9 @@
 #   stty      read UART termios (opt-in: first step that opens the BT UART)
 #   all       ping verify backup recon extract   (NOT stty)
 #
-# Each stage that completes successfully is committed (the repo tracks ALL files, no ignores):
-#   git add . && git commit -m "Stage <name> Complete"   (see commit_stage below).
+# Each stage that completes successfully is committed: git add . && git commit -m "Stage <name> Complete" (see
+# commit_stage below). Apple's files and everything derived from them are git-ignored; the same step saves them to
+# the private blob repo (tools/blobs.sh).
 #
 # Env: ATV_IP (default 192.168.1.67), ATV_PASSWORD (default alpine), PYTHON,
 #      JFTV (JellyfinTV checkout with vendor/sdk, default ~/Developer/JellyfinTV).
@@ -313,7 +314,7 @@ cmd_extract() {
   "$PY" "$HERE/tools/analyze_bluetool.py" --bluetool "$BLUETOOL" --btserver "$BTSERVER" --out "$OUT"
 }
 
-# ---- A2DP sink port (BTstack). See A2DP_SINK_PROGRESS.md ----
+# ---- A2DP sink port (BTstack). See HANDOFF.md ----
 BTSTACK_COMMIT=8084741
 VENDOR="$HERE/vendor/btstack"
 
@@ -341,15 +342,10 @@ cmd_btsink_build() {
     # shellcheck disable=SC2086
     clang $CF -c "$VENDOR/$f" -o "$o" || rc=1
   done < "$HERE/btsink/sources.txt"
-  for f in btsink_main btstack_uart_ctl a2dp audio_out media_ctl device_ctl state_sock chip_boot; do
+  for f in btsink_main btstack_uart_ctl a2dp audio_out media_ctl device_ctl state_sock chip_boot chip_fw; do
     # shellcheck disable=SC2086
     clang $CF -c "$HERE/btsink/$f.c" -o "$obj/$f.o" || rc=1; objs="$objs $obj/$f.o"
   done
-  # firmware set for the chip (chip_boot.c picks one at run time): every unique blob from out/hcd, linked in
-  "$PY" "$HERE/tools/hcd_table.py" "$OUT/hcd" "$obj/chip_fw_data.s" "$obj/chip_fw.c" || rc=1
-  clang -target armv7-apple-ios8.0 -isysroot "$SDK" -c "$obj/chip_fw_data.s" -o "$obj/chip_fw_data.o" || rc=1
-  # shellcheck disable=SC2086
-  clang $CF -c "$obj/chip_fw.c" -o "$obj/chip_fw.o" || rc=1; objs="$objs $obj/chip_fw_data.o $obj/chip_fw.o"
   [ "$rc" = 0 ] || { say "compile errors above"; return 1; }
   # shellcheck disable=SC2086
   clang -target armv7-apple-ios8.0 -isysroot "$SDK" $objs -o "$OUT/bin/btsink" -Wl,-w -Wl,-undefined,dynamic_lookup -framework AudioToolbox -framework CoreFoundation -framework IOKit || return 1
@@ -425,6 +421,7 @@ commit_stage() {
     git add . && git commit -q --allow-empty -m "Stage $1 Complete" \
       && say "git: Stage $1 Complete" \
       || say "git commit failed (git user.name/user.email set?). Stage output is intact."
+    bash tools/blobs.sh push || say "blobs not saved: run 'bash tools/blobs.sh push' later"
   )
   return 0
 }

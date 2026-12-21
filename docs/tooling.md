@@ -15,8 +15,9 @@ app/                      S11: BluetoothTV appliance (built with FRKit): Makefil
 hook/                     S11: BluetoothTVHook (MobileSubstrate): Settings > General > Bluetooth opens the appliance
 HANDOFF.md                index: status, stage table, next steps, recovery
 docs/                     reference.md, tooling.md, progress-log.md (decision log + run history), stages/S*.md (one per stage)
-BlueTool, BTServer        copies pulled from the box (md5 verified equal). Tracked.
-out/                      all outputs (recon logs, disassembly, HCD blobs, backups, built binaries). Tracked.
+BlueTool, BTServer        copies pulled from the box (md5 verified equal). Not in this repo: `tools/blobs.sh pull`.
+out/                      all outputs (recon logs, disassembly, HCD blobs, backups, built binaries). Ignored, except the screenshots in `out/ui/`.
+tools/blobs.sh            keeps the ignored Apple/Broadcom files in the private repo BluetoothTV-blobs (see Git behavior)
 ```
 
 Toolchain (from `~/Developer/JellyfinTV`): `clang -target armv7-apple-ios8.0 -isysroot $JFTV/vendor/sdk/iPhoneOS9.3.sdk`, then `ldid -S` (fake sign). Link with `-Wl,-undefined,dynamic_lookup`: the patched SDK has no stub exporting `memcpy`, and without that flag `hci_probe` fails to link. Tools are pushed to `/var/mobile/bt/` on the box.
@@ -48,7 +49,12 @@ Toolchain (from `~/Developer/JellyfinTV`): `clang -target armv7-apple-ios8.0 -is
 ## Git behavior
 After each stage that returns success, `bt.sh` runs `git add . && git commit -m "Stage <name> Complete"` (`--allow-empty`, so a rerun still leaves a marker; a failed commit, such as no git identity, is reported but does not fail the stage). `all` commits once per sub-stage.
 - "Complete" means the script **ran to the end**. Stages ending in `| tee` return tee's status, so a stage whose remote part failed still counts as complete. **Read the output file.**
-- **The repo tracks every file** (`.gitignore` is intentionally empty): Apple's `BlueTool`/`BTServer`, the Broadcom firmware blobs in `out/hcd/`, full disassembly (`out/BTServer.s` is about 17 MB), backups and built binaries, plus logs containing **this box's BD_ADDR and other identifiers.** Keep the repo private, or review it before publishing: it redistributes Apple and Broadcom code. If a file approaches hosting limits (GitHub warns at 50 MB and blocks at 100 MB), that is the first thing to revisit. Files like `.DS_Store` are tracked too.
+- **Apple's and Broadcom's files are not in this repo.** `BlueTool`, `BTServer`, `*.hcd` and `out/` (disassembly, firmware, backups, logs from the box) are git-ignored and were removed from the history on 2026-12-21. They are stored in the private repo `mcMineyC/BluetoothTV-blobs`:
+  - `tools/blobs.sh pull` puts them at their usual paths (clone in `.blobs/`), `push` saves new and changed ones, `status` lists them.
+  - After each stage commit, `bt.sh` runs `push`. It never deletes, and it does not upload unless GitHub reports the repo as private.
+  - `out/bin`, `out/btsink-obj` are not stored: `bt.sh btsink-build` makes them.
+  - Building and installing need none of it. Only `verify`, `extract` and `disasm` do.
+- Still in this repo: Bluetooth addresses and the default IP in docs, and compiled app objects in `app/build/`.
 
 New stages added for S5b to S7 (2026-12-21):
 
@@ -80,7 +86,7 @@ For `bt.sh btsink` (all optional): `BTSINK_SECS` (run time, default 60; 600 with
 HCI_YES=1 BTSINK_UNTIL_REQUEST=1 BTSINK_HCIDUMP=1 bash bt.sh btsink
 ```
 
-`BTSINK_NOBOOT=1`: skip btsink's own chip power cycle + firmware load (`chip_boot.c`), for a chip that is already up. `BTSINK_HCD=<file>` forces a firmware file instead of the auto-detected one. `btsink-build` links every unique blob in `out/hcd/` into the binary (`tools/hcd_table.py`, needs python3), and btsink links IOKit (device-tree address, Wi-Fi module info).
+`BTSINK_NOBOOT=1`: skip btsink's own chip power cycle + firmware load (`chip_boot.c`), for a chip that is already up. `BTSINK_HCD=<file>` forces a firmware file instead of the auto-detected one. `BTSINK_BLUETOOL=<file>` reads the firmware from another copy of BlueTool. `btsink extract-fw` saves this unit's firmware to `/var/mobile/bt/firmware.hcd` (run by `install-service`; `chip_fw.c`). btsink links IOKit (device-tree address, Wi-Fi module info).
 
 New `btsink` variables: `BTSINK_WAV=<path on the box>` (also write the decoded PCM to a WAV file, first stream only), argument `0` = service mode (run until SIGINT/SIGTERM). The `btsink`, `btsink-start` stages forward `BTSINK_WAV`. `tone` stage: `TONE_SESSION=0` skips the AudioSession setup, `TONE_RATE` (default 44100).
 

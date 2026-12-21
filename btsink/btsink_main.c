@@ -5,6 +5,7 @@
  * See HANDOFF.md and docs/stages/.
  *
  *   btsink [seconds=60]
+ *   btsink extract-fw      save this unit's Bluetooth firmware from BlueTool (chip_fw.c), then exit; run at install
  *
  * env: BTSINK_NAME     default local name (default "Apple TV (BT sink)"); a name set from the UI (btsink.conf) wins
  *      BTSINK_SCAN=1   inquiry loop without a lease (tests). Default: scan only while the UI asks for it
@@ -43,6 +44,7 @@
 #include "media_ctl.h"
 #include "state_sock.h"
 #include "chip_boot.h"
+#include "chip_fw.h"
 #include "btstack_util.h"
 #include "device_ctl.h"
 
@@ -199,6 +201,10 @@ static void on_sigint(void)
 
 int main(int argc, const char * argv[])
 {
+    if (argc > 1 && !strcmp(argv[1], "extract-fw")) {
+        const char * dir = getenv("BTSINK_DIR");
+        return chip_fw_install(dir && *dir ? dir : state_dir) == 0 ? 0 : 5;
+    }
     // 0 = service mode: run until SIGINT/SIGTERM
     int seconds = argc > 1 ? atoi(argv[1]) : 60;
     if (seconds != 0 && seconds < 5) seconds = 5;
@@ -227,7 +233,7 @@ int main(int argc, const char * argv[])
 
     // Power-cycle the chip and load its firmware patch (was "BlueTool -F boot"). BTSINK_NOBOOT=1 skips it,
     // for a chip that is already up.
-    if (!((e = getenv("BTSINK_NOBOOT")) && *e == '1') && chip_boot() != 0) {
+    if (!((e = getenv("BTSINK_NOBOOT")) && *e == '1') && chip_boot(state_dir) != 0) {
         printf("chip boot failed, exiting\n");
         return 4;
     }

@@ -12,7 +12,7 @@ Tags: **[device]** observed on the box, **[disasm]** from `otool`, **[inference]
 - Apple's BTServer is **unloaded** (left unloaded by every stage; reload command in section 5). `btsink` owns the BT controller.
 - AVRCP works for transport control (pause from the box paused Spotify on the Mac), status and absolute volume. **Track metadata does not come from a Mac**; a phone test is next.
 - **UI (S10, S11):** the `BluetoothTV` appliance (FRKit) manages btsink: Bluetooth on/off, Discoverable on/off, name, device list with scan-on-view, connect/disconnect/forget, pairing that needs approval on the TV (code shown), and a Now Playing screen that opens on play and closes on disconnect. **Settings > General > Bluetooth opens it** through a one-method MobileSubstrate hook. Installed on the box; flows that need a phone are untested.
-- **Persistent (S8):** `make -C app install` installs btsink as a launchd job (`com.bluetoothtv.btsink`) and disables BTServer. Survives cold reboots (tested four times). btsink power-cycles the chip and loads its firmware patch itself (`chip_boot.c`), so BlueTool is not used. `make -C app uninstall-service` gives Apple's stack back.
+- **Persistent (S8):** `make -C app install` installs btsink as a launchd job (`com.bluetoothtv.btsink`) and disables BTServer. Survives cold reboots (tested four times). btsink power-cycles the chip and loads its firmware patch itself (`chip_boot.c`). The firmware is extracted from the box's own `/usr/sbin/BlueTool` at install (`chip_fw.c`); BlueTool is not run. `make -C app uninstall-service` gives Apple's stack back.
 - `btsink` was left running on the box in service mode (`btsink 0`, no HCI dump) at the end of the 2026-12-21 session, with the appliance and the hook installed and the FRKit debug flag on (`/var/mobile/Library/Caches/bluetoothtvdebug`). Stop it with `bash bt.sh btsink-stop`.
 
 ## 2. Stages
@@ -84,5 +84,5 @@ With the S8 service installed, BTServer stays disabled across power cycles and `
 7. One unexplained link loss (`reason=0x08`, supervision timeout) 5 s after a connect while the HCI dump was writing to the log. The reconnect worked.
 8. Only SBC is offered (S5).
 9. **BTstack licence:** free for personal, non-commercial use only (clause 4 of `vendor/btstack/LICENSE`). Do not ship binaries commercially.
-10. **The repo tracks every file**, including Apple's `BlueTool`/`BTServer`, Broadcom firmware blobs and logs with this box's BD_ADDR. Keep it private (`docs/tooling.md`, Git behavior).
+10. **Apple's and Broadcom's files live in a private repo**, `mcMineyC/BluetoothTV-blobs`, not here: `tools/blobs.sh pull` (`docs/tooling.md`, Git behavior). The docs still contain this box's BD_ADDR.
 11. Default credentials `root/alpine`; tools and state are in `/var/mobile/bt/`.

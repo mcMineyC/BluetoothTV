@@ -65,6 +65,8 @@ install: install-service install-hook
 install-service: btsink
 	$(ATV) $(IP) 'launchctl unload $(OUR_PLIST) 2>/dev/null; killall -TERM btsink 2>/dev/null; sleep 2; mkdir -p /var/mobile/bt; rm -f /var/mobile/bt/btsink'
 	cat $(BTSINK) | $(ATV) $(IP) 'cat > /var/mobile/bt/btsink && chmod 755 /var/mobile/bt/btsink'
+	@# this unit's Bluetooth firmware comes from the box's own BlueTool; stops here if that fails, with Apple's stack intact
+	$(ATV) $(IP) '/var/mobile/bt/btsink extract-fw'
 	cat $(SVC)/btsink-service.sh | $(ATV) $(IP) 'cat > /var/mobile/bt/btsink-service.sh && chmod 755 /var/mobile/bt/btsink-service.sh'
 	cat $(SVC)/com.bluetoothtv.btsink.plist | $(ATV) $(IP) 'cat > $(OUR_PLIST) && chown root:wheel $(OUR_PLIST) && chmod 644 $(OUR_PLIST)'
 	@# iOS 8 launchd: "unload -w" stores nothing when the job is already unloaded; "disable" always does.

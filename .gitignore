@@ -1,1 +1,10 @@
-# Intentionally empty: this repo tracks every file (Apple binaries, firmware blobs, disassembly, logs, built tools).
+.DS_Store
+
+# Apple's binaries, Broadcom firmware, and dumps and logs taken from them or from the box. Not ours to publish.
+# They live in a private repo: tools/blobs.sh pull / push.
+/BlueTool
+/BTServer
+*.hcd
+/out/*
+!/out/ui/
+/.blobs/

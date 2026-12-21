@@ -14,6 +14,7 @@ echo "== $(date) btsink-service start"
 
 export BTSINK_NAME="${BTSINK_NAME:-Apple TV (BT sink)}" BTSINK_SCAN=0 BTSINK_HCIDUMP=0
 
-# btsink power-cycles the chip and loads its firmware itself (btsink/chip_boot.c); BlueTool is not used.
+# btsink power-cycles the chip and loads its firmware itself (btsink/chip_boot.c). The firmware is
+# firmware.hcd, saved by "btsink extract-fw" at install; without it btsink reads /usr/sbin/BlueTool.
 
 exec $B/btsink 0
