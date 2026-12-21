@@ -104,6 +104,8 @@ static struct {
     char      action[12];       // pairing | connecting
     double    since;
     int       connect_after;    // pair command: open A2DP once bonded
+    int       deferred;         // waiting for an inquiry or name request to end (they make paging fail, 0x08)
+    int       started;          // the HCI side of the operation has been started
 } busy;
 
 static struct {
@@ -118,6 +120,7 @@ static struct {
 static void write_state(void);
 static void scan_kick(void);
 static void next_name(void);
+static void run_busy_op(void);
 
 static double now_s(void)
 {
@@ -221,6 +224,8 @@ static void clear_busy(void)
 {
     busy.active = 0;
     busy.connect_after = 0;
+    busy.deferred = 0;
+    busy.started = 0;
 }
 
 // ---- persistence ----
@@ -462,6 +467,8 @@ static void scan_set(int on)
 static void next_name(void)
 {
     if (!working || name_pending || inquiry_active) return;
+    if (busy.active && busy.deferred) { run_busy_op(); return; }
+    if (busy.active) return;
     for (int i = 0; i < found_count; i++) {
         found_t * d = &found[i];
         if (d->have_name || d->name_tried) continue;
@@ -558,6 +565,7 @@ static void a2dp_connect_handler(btstack_timer_source_t * ts)
     (void) ts;
     uint16_t cid = 0;
     busy.active = 1;
+    busy.started = 1;
     snprintf(busy.action, sizeof busy.action, "connecting");
     busy.since = now_s();
     uint8_t st = a2dp_sink_establish_stream(busy.addr, &cid);
@@ -570,38 +578,57 @@ static void a2dp_connect_handler(btstack_timer_source_t * ts)
     write_state();
 }
 
-static int start_op(const char * arg, const char * action, bd_addr_t out)
+static int start_op(const char * arg, const char * action, bd_addr_t out, int connect_after)
 {
     if (!working || !powered) { printf("[dev] %s ignored: bluetooth is off\n", action); return 0; }
     if (!arg || !sscanf_bd_addr(arg, out)) { printf("[dev] %s: bad address '%s'\n", action, arg ? arg : ""); return 0; }
     if (busy.active) { printf("[dev] %s ignored: busy with %s\n", action, busy.action); return 0; }
-    if (inquiry_active) gap_inquiry_stop();
     busy.active = 1;
     bd_addr_copy(busy.addr, out);
     snprintf(busy.action, sizeof busy.action, "%s", action);
     busy.since = now_s();
-    busy.connect_after = 0;
+    busy.connect_after = connect_after;
+    busy.started = 0;
+    busy.deferred = inquiry_active || name_pending;
+    if (inquiry_active) gap_inquiry_stop();   // may report INQUIRY_COMPLETE at once, which runs the operation
+    if (busy.deferred) printf("[dev] %s %s waits for the inquiry/name request to end\n", action, bd_addr_to_str(out));
     return 1;
+}
+
+static void op_pair(void)
+{
+    busy.started = 1;
+    int r = gap_dedicated_bonding(busy.addr, pairing_code);
+    printf("[pair] we initiate bonding with %s: %d\n", bd_addr_to_str(busy.addr), r);
+    if (r) { set_result(busy.addr, "pair", 0, (unsigned) r); clear_busy(); }
+    write_state();
+}
+
+// Start the pending outgoing operation once the radio is free (GAP_EVENT_INQUIRY_COMPLETE / name complete).
+static void run_busy_op(void)
+{
+    if (!busy.active || !busy.deferred || inquiry_active || name_pending) return;
+    busy.deferred = 0;
+    if (!strcmp(busy.action, "pairing")) op_pair();
+    else a2dp_connect_handler(NULL);
 }
 
 static void cmd_pair(const char * arg)
 {
     bd_addr_t a;
-    if (!start_op(arg, "pairing", a)) return;
-    found_t * f = find_found(a);
+    found_t * f = arg && sscanf_bd_addr(arg, a) ? find_found(a) : NULL;
     if (f) remember(a, f->cod, f->have_name ? f->name : NULL);
-    busy.connect_after = 1;
-    int r = gap_dedicated_bonding(a, pairing_code);
-    printf("[pair] we initiate bonding with %s: %d\n", bd_addr_to_str(a), r);
-    if (r) { set_result(a, "pair", 0, (unsigned) r); clear_busy(); }
+    if (!start_op(arg, "pairing", a, 1)) return;
+    if (!busy.deferred && !busy.started) op_pair();
     write_state();
 }
 
 static void cmd_connect(const char * arg)
 {
     bd_addr_t a;
-    if (!start_op(arg, "connecting", a)) return;
-    a2dp_connect_handler(NULL);
+    if (!start_op(arg, "connecting", a, 0)) return;
+    if (!busy.deferred && !busy.started) a2dp_connect_handler(NULL);
+    write_state();
 }
 
 static void cmd_disconnect(const char * arg)
@@ -799,8 +826,8 @@ static void hci_handler(uint8_t packet_type, uint16_t channel, uint8_t * packet,
                 conns[i].handle = hci_event_connection_complete_get_connection_handle(packet);
                 break;
             }
-            known_t * k = find_known(a);
-            if (!k || !k->name[0]) next_name();
+            known_t * k = add_known(a);
+            if (!k->name[0]) next_name();
         } else if (busy.active && bd_addr_cmp(busy.addr, a) == 0) {
             set_result(a, busy.action, 0, st);
             clear_busy();
