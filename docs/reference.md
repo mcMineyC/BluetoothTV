@@ -11,7 +11,8 @@ Background that does not belong to one stage. Tags: **[device]** observed on the
 | Access | SSH root / `alpine`, IP 192.168.1.67, old OpenSSH needing legacy algorithms (handled by `tools/atv.sh`) | `tools/atv.sh` |
 | Jailbreak tools on box | `otool`, `ldid`, `plutil`, `python2.5`, `xxd`, `tar`, `nvram`, `sysctl`, `stty`, `killall`, `dmesg`, `launchctl` | `recon/05-bins.txt` |
 | Missing on box | `lsof`, `strings`, `ioreg`, any compiler | `recon/05-bins.txt` |
-| BT chip | Broadcom. Wi-Fi firmware dir is `4334b1`, so BCM4334 family. Exact module vendor (Murata/USI/TDK) **unknown** | `/usr/share/firmware/wifi/4334b1`, `recon/32` |
+| BT chip | Broadcom BCM4334B1 (ROM LMP subversion 0x410D). Module "monopoly" by USI (Wi-Fi driver `AppleBCMWLANCore` `module-instance` / `vendor-id`) | S8, `recon/32` |
+| Board key | `IODeviceTree:/product` `product-id` = `7169b72cbedc82a81adf3f756a023e903d941f52` (BlueTool's firmware table key); device tree `bluetooth` node: compatible `bluetooth,n88`, transport-speed 3000000 | S8 |
 | BT controller identity | manufacturer 0x000f (Broadcom), HCI version 7 (4.1), LMP version 7, LMP subversion 0x410D, HCI revision wire bytes `59 09` = 0x0959 (BlueTool prints it as 0x5909) | `recon/32`, `33` |
 | BD_ADDR | `6c:94:f8:ec:7d:c2` | `recon/32`, `33`, `34` |
 | Controller buffers | ACL max 1021 bytes x 8 packets, SCO max 192 bytes x 1 packet | `recon/34` |
@@ -35,8 +36,8 @@ BTServer (mobile, KeepAlive)  --XPC-->  BlueTool -R (mobile, mach service com.ap
 - **BTServer** [disasm]: `socket(32,1,2)`, `ioctl(0xc0644e03)`, `connect()` to the ctl. Strings: `A2DPSendThread`, `A2dpStreamManager`, `A2DPAudioStart/Stop` (source side). 7 SBC strings, none decoder-looking. 15 "sink" strings, mostly `WiAPSink*`, `Health_Device_Profile_Sink`, `AudioSink` (role enum?). **Conclusion: no A2DP sink.** This is a string-level conclusion, not a full code audit.
 - **BlueTool** [disasm + device]: a command interpreter. CLI flags `-h -f <file> -c <cmds> -F <sequence> -R`. Interactive commands include `device`, `hci`, `bcm`, `power`, `wake`, `msleep`. It handles **HCI commands/events only** (it prints "ACL/SCO DATA?!? ... A Bluetooth stack?" for data packets).
 - **Boot scripts** are embedded in BlueTool [inference from `out/BlueTool.help.txt`]. Pattern seen for one chip (BCM4324B5): `power off; msleep 100; power on; bcm -B; msleep 200; bcm -W; device -s 115200; bcm -A; bcm -N ...`. `bcm -W` downloads the default HCD. The script for our chip was not read.
-- **Chip and vendor are chosen at runtime from the Wi-Fi driver's IOKit properties** (product id / vendor id) [inference from strings].
-- **Firmware**: 56 `.hcd` names and 86 Broadcom record chains (55 unique) are embedded in the BlueTool binary [device, `out/hcd_blobs.csv`]. Name-to-blob mapping is **unknown** (no absolute pointers to the names; 41 hex40 strings are not SHA-1s of the blobs). **This no longer matters**, see `docs/stages/S0-hci-transport.md`.
+- **BlueTool chooses the firmware** from the device-tree `product-id` (board), the Wi-Fi driver's `vendor-id` (module vendor) and the ROM's Read_Local_Version (chip) [device values + strings; the code was not disassembled]. btsink uses the Wi-Fi driver's `module-instance` + `vendor-id` instead (S8).
+- **Firmware**: 56 `.hcd` names and 86 Broadcom record chains (55 unique) are embedded in the BlueTool binary [device, `out/hcd_blobs.csv`]. Name-to-blob mapping is not stored, but each blob embeds its own description ("BCM4334B1 37.4 MHz Monopoly OS"), which is enough to choose one (S8). The 41 hex40 strings are board keys (`product-id`), not SHA-1s.
 - `/etc/bluetool/` does not exist [device, `recon/20`]. BlueTool has strings for `/etc/bluetool/%s.boot.script`; whether it would honor an override is **[unverified]**.
 
 ## 3. Evidence index
@@ -60,7 +61,7 @@ BTServer (mobile, KeepAlive)  --XPC-->  BlueTool -R (mobile, mach service com.ap
 
 ## 4. Wrong turns and corrections (so nobody repeats them)
 
-- **Firmware extraction was unnecessary.** Early plan assumed we had to load a `.hcd`. The chip is already running Apple's firmware.
+- **"Firmware extraction is unnecessary" was wrong.** It held only while BTServer had already booted the chip. After a cold boot the chip needs a power cycle and its `.hcd` (S8), which btsink now extracts from the box's BlueTool.
 - **"unit 2"** was a misread of the disassembly. BlueTool uses unit 0.
 - **SHA-1 idea** (the hex40 strings next to names are hashes of the blobs): tested, 0 of 41 match. Dropped.
 - **`stty` path**: `Resource busy`, and this box's `stty -f` rejected my syntax. Nothing learned. Termios is reachable only through the ctl socket's sockopts.
