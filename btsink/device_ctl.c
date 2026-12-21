@@ -65,7 +65,7 @@ typedef struct {
 
 static char dir_path[200], json_path[256], conf_path[256], names_path[256];
 static btstack_packet_callback_registration_t hci_cb;
-static btstack_timer_source_t tick_timer, bond_timer;
+static btstack_timer_source_t tick_timer, bond_timer, retry_timer;
 
 // persisted settings
 static int  powered = 1, discoverable = 1, pairing_code = 1;
@@ -106,6 +106,7 @@ static struct {
     int       connect_after;    // pair command: open A2DP once bonded
     int       deferred;         // waiting for an inquiry or name request to end (they make paging fail, 0x08)
     int       started;          // the HCI side of the operation has been started
+    int       retried;          // a connect that failed with 0x04/0x08 is tried once more
 } busy;
 
 static struct {
@@ -226,6 +227,7 @@ static void clear_busy(void)
     busy.connect_after = 0;
     busy.deferred = 0;
     busy.started = 0;
+    busy.retried = 0;
 }
 
 // ---- persistence ----
@@ -589,6 +591,7 @@ static int start_op(const char * arg, const char * action, bd_addr_t out, int co
     busy.since = now_s();
     busy.connect_after = connect_after;
     busy.started = 0;
+    busy.retried = 0;
     busy.deferred = inquiry_active || name_pending;
     if (inquiry_active) gap_inquiry_stop();   // may report INQUIRY_COMPLETE at once, which runs the operation
     if (busy.deferred) printf("[dev] %s %s waits for the inquiry/name request to end\n", action, bd_addr_to_str(out));
@@ -740,9 +743,32 @@ static void bond_timer_handler(btstack_timer_source_t * ts)
     if (busy.active && busy.connect_after) a2dp_connect_handler(NULL);
 }
 
+static void retry_handler(btstack_timer_source_t * ts)
+{
+    (void) ts;
+    if (busy.active && !strcmp(busy.action, "connecting")) a2dp_connect_handler(NULL);
+}
+
+// The first page of an idle Mac sometimes ends in 0x08 (connection timeout) a few seconds in, and the next
+// attempt works (2026-12-21, 2 of 4 tries). One retry hides that from the user.
+static int maybe_retry(uint8_t status)
+{
+    if (!busy.active || strcmp(busy.action, "connecting") || busy.retried) return 0;
+    if (status != ERROR_CODE_PAGE_TIMEOUT && status != ERROR_CODE_CONNECTION_TIMEOUT) return 0;
+    busy.retried = 1;
+    busy.since = now_s();
+    printf("[dev] connect %s failed 0x%02x, retrying once\n", bd_addr_to_str(busy.addr), status);
+    btstack_run_loop_remove_timer(&retry_timer);
+    btstack_run_loop_set_timer_handler(&retry_timer, &retry_handler);
+    btstack_run_loop_set_timer(&retry_timer, 1500);
+    btstack_run_loop_add_timer(&retry_timer);
+    return 1;
+}
+
 void device_ctl_a2dp_signalling(bd_addr_t addr, uint8_t status)
 {
     if (busy.active && bd_addr_cmp(busy.addr, addr) == 0) {
+        if (status && maybe_retry(status)) return;
         set_result(addr, "connect", status == 0, status);
         clear_busy();
         scan_kick();
@@ -828,7 +854,7 @@ static void hci_handler(uint8_t packet_type, uint16_t channel, uint8_t * packet,
             }
             known_t * k = add_known(a);
             if (!k->name[0]) next_name();
-        } else if (busy.active && bd_addr_cmp(busy.addr, a) == 0) {
+        } else if (busy.active && bd_addr_cmp(busy.addr, a) == 0 && !maybe_retry(st)) {
             set_result(a, busy.action, 0, st);
             clear_busy();
             scan_kick();
