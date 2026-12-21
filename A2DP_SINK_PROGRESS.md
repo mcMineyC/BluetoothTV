@@ -25,11 +25,11 @@ Status legend: `TODO` not started, `CODE` written but never run on the box, `HOS
 | S0 | HCI transport recipe + `bt.sh link` | DEVICE-OK | 6/6 read-only HCI commands answered (HANDOFF 4b) |
 | S1 | BTstack vendored, ctl UART driver, build toolchain | DEVICE-OK | armv7 build works (after `ios_compat.h`), BTstack boots HCI over the ctl socket, 60 s session, clean power-off |
 | S2 | Scanning and being discoverable | DEVICE-OK | we see others; user confirmed "Apple TV (BT sink)" is visible from another device |
-| S3 | Pairing, sink role (phone pairs to us) | CODE | run 3: ACL link came up but no pairing happened (see S3 results) |
+| S3 | Pairing, sink role (phone pairs to us) | DEVICE-OK | a Mac paired, link key stored in TLV, `[pair] complete ... (BONDED)`. Reuse after restart and a phone still to check |
 | S4 | Pairing, source role (we initiate) | CODE | we bond with a speaker/headset by BD_ADDR |
-| S5 | A2DP sink: SDP, AVDTP, SBC decode to a WAV file | CODE (S5a: SDP + AVDTP accept, count packets; S5b decode not started) | stream from phone, WAV plays correctly on a PC |
+| S5 | A2DP sink: SDP, AVDTP, SBC decode to a WAV file | S5a DEVICE-OK (signalling + SBC config + media channel open); S5b TODO | S5a exit still open: real media packets (Mac never sent Start). Then decode to WAV |
 | S6 | AVRCP (volume, metadata, play/pause) | TODO | optional |
-| S7 | CoreAudio / AudioToolbox output | TODO | S7a tone test, S7b BT PCM to AudioQueue |
+| S7 | CoreAudio / AudioToolbox output | NEXT | S7a tone test, S7b BT PCM to AudioQueue |
 | S8 | Persistence: launchd, BTServer disabled, reconnects | TODO | survives reboot, auto-reconnect |
 
 ### S1. Plumbing (CODE)
@@ -72,6 +72,8 @@ Implemented in `btsink_main.c`: SSP on, IO capability NoInputNoOutput (just work
 Test: `HCI_YES=1 BTSINK_UNTIL_REQUEST=1 bash bt.sh btsink`, tap "Apple TV (BT sink)" on a phone. Expect `[pair] complete ... status=0x00 (BONDED)`. Then run again: `[pair] 1 bonded device(s)`.
 Run 3 result (a Mac, `88:66:5A:0A:DE:4C`, CoD 0x380104 = desktop): `[conn] incoming request`, `[conn] complete status=0`, then `[conn] disconnect reason=0x13` (remote user terminated). No `[pair]` line at all, 0 bonded. So the radio side works (connectable, accepts ACL) but the Mac hung up before pairing. Hypothesis, not confirmed: with no SDP server and no AVDTP PSM the Mac found nothing to use and dropped the link. Response: S5a registers SDP + AVDTP now (below). If the Mac still hangs up, rerun with `BTSINK_HCIDUMP=1` and read what it asked for (SDP search? L2CAP PSM? authentication?) before it left.
 
+Run 4 result (after S5a, user: "bonded, stayed"): **PASS.** `pairing started, ssp 1, initiator 0` from the same Mac, auto-accepted confirmation, `[pair] complete ... status=0x00 (BONDED)`, link key type 4 written to `/var/mobile/bt/btsink_6C-94-F8-EC-7D-C2.tlv`, link stayed up. So the run 3 hang-up was the missing SDP/AVDTP service, as suspected. SDP answered, AVDTP discover/capabilities/set-config/open done, SBC 44.1 kHz joint stereo 16x8 loudness bitpool 2..53, media channel open (log `out/recon/40-btsink.txt`). 0 media packets: the Mac never sent Start; it closed the stream at +16 s and disconnected (0x13).
+
 Known gap (superseded by S5a): we publish no SDP records yet, so after bonding the phone finds no audio service (that is S5). A phone may therefore drop the link or show "couldn't connect" even though bonding succeeded. Judge S3 by the `BONDED` line and the persisted key, not by the phone UI.
 
 ### S4. Pairing as a source (CODE)
@@ -104,4 +106,5 @@ Plan: port `example/a2dp_sink_demo.c` (SDP A2DP sink record, SBC codec capabilit
 - Run 2 (`BTSINK_UNTIL_REQUEST=1`): `btsink` printed nothing and died with exit 137 (SIGKILL) before reaching HCI (log has no `BTstack up` line). Hypothesis, **not confirmed**: `push_tool` re-pushed over the already-run `/var/mobile/bt/btsink` via `cat >` (same inode), and iOS SIGKILLs a binary whose cached code signature no longer matches. Change: `push_tool` now `rm -f` first; `btsink` stage prints `ls -l` + `dmesg | tail` when the exit code is >= 128. If it still dies, check whether `ldid -S` signing on the box itself (it has `ldid`) fixes it, and read the dmesg lines.
 - S2 closed: user confirmed the box is visible. Wrote S3 + S4 code (SSP just-works, TLV link keys, PIN 0000 fallback, `BTSINK_PAIR`, `BTSINK_FORGET`). Host-compiled and linked OK; added `btstack_link_key_db_tlv.c` and `btstack_tlv_posix.c` to `sources.txt`. Not yet run on the box.
 - Run 3 (Mac tried to connect): ACL up, then the Mac disconnected with 0x13, no pairing events. Added S5a (SDP + AVDTP sink, SBC endpoint, packet counting) as the likely fix. Host link OK, not yet run.
-- **Next action for the user:** `bash bt.sh btsink-build` (needs `$JFTV` SDK + network for the clone), then `bash bt.sh btsink` with the box reachable. Paste/commit `out/recon/40-btsink.txt`, then I update S2 with results. While BT is unloaded, also consider S7a (tone test).
+- Run 4: bonded and stayed connected (S3 DEVICE-OK, S5a signalling DEVICE-OK, 0 media packets). User asked to write everything into `HANDOFF.md` (done: new section 5b, updated limits, section 9 rewritten) and set the next goal: **get actual A2DP data streamed into the iOS SDK audio frameworks**.
+- **Next actions:** (1) S7a `tools/tone.c`, prove a tone reaches HDMI/optical, no BT needed; (2) real service mode in `btsink` + phone playing music for real media packets; (3) S5b SBC decode to WAV; (4) S7b `btstack_audio_sink_t` on AudioQueue. Details in HANDOFF.md section 9.

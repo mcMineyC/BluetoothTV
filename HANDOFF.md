@@ -10,7 +10,9 @@ Tags used below: **[device]** observed on the box, **[disasm]** read from `otool
 - The BT controller is a **Broadcom (BCM4334 family) with firmware already loaded and working**. We don't need to extract or load firmware. [device]
 - We found the **exact recipe Apple's own BlueTool uses to talk HCI to the chip** (ctl socket, termios 3 Mbaud, hold `/dev/btwake`, H4). [device, `out/recon/33-trace.txt`]
 - `tools/hci_probe.c` replays that recipe from our own process, and **`bash bt.sh link` passed: 6/6 read-only HCI commands answered** (`out/recon/34-link.txt`). We now have a working HCI transport that is not Apple's code. [device]
-- Remaining work to a real receiver: HCI transport for a Bluetooth stack (BTstack is the candidate), A2DP sink + SBC decode, **audio output path (completely unexplored)**, pairing, persistence.
+- **A working Bluetooth stack now runs on the box (BTstack port, `btsink/`).** It boots the chip over our ctl-socket transport, is discoverable as "Apple TV (BT sink)", **pairs (SSP just-works, a Mac did it) and stores the link key**, and **accepts an A2DP sink connection: SDP, AVDTP, SBC configured (44.1 kHz joint stereo), media L2CAP channel open**. [device, `out/recon/40-btsink.txt`]
+- **Not yet proven: any audio data.** The Mac opened the stream but never sent START (0 media packets), then closed it. No SBC decode exists yet, and **audio output (CoreAudio/HDMI/optical) is still completely unexplored.**
+- **Next goal: get real A2DP data streamed into the iOS SDK audio frameworks** (section 9). Progress by stage is tracked in `A2DP_SINK_PROGRESS.md`.
 - `com.apple.BTServer` is **unloaded** at the user's request (BT not otherwise in use). **No stage reloads it**; each unloading stage prints the reload command, also in section 11.
 
 ## 2. Target hardware and software
@@ -93,6 +95,10 @@ tools/analyze_bluetool.py offline Mach-O analysis: HCD chain scan, string dumps,
 tools/probe_ctl.c         connect-only probe of the ctl (superseded by hci_probe, kept as a record)
 tools/hci_probe.c         the bring-up recipe + 6 read-only HCI commands + H4 parser/decoders
 tools/trace.c             DYLD_INSERT_LIBRARIES syscall tracer (open/socket/connect/ioctl/sockopt/read/write...)
+btsink/                   our BTstack-based sink daemon (section 5b): btsink_main.c, a2dp.c/.h, btstack_uart_ctl.c/.h,
+                          btstack_config.h, ios_compat.h, sources.txt (BTstack file list)
+vendor/btstack/           BTstack, pinned (git .git dir removed so this repo can track it). Personal/non-commercial license.
+A2DP_SINK_PROGRESS.md     staged tracker for the sink work (decision log, per-stage status, run log)
 BlueTool, BTServer        copies pulled from the box (md5 verified equal). Tracked.
 out/                      all outputs (recon logs, disassembly, HCD blobs, backups, built binaries). Tracked.
 ```
@@ -114,6 +120,9 @@ Toolchain (from `~/Developer/JellyfinTV`): `clang -target armv7-apple-ios8.0 -is
 | `bluetool` | unload, drive Apple's BlueTool CLI vs `hci_probe` | **left unloaded** | yes, old probe | `out/recon/32` |
 | `trace` | unload, BlueTool + `trace.dylib` | **left unloaded** | yes | `out/recon/33` |
 | `link` | unload, run new `hci_probe`, **leave unloaded** | **left unloaded** | yes, **6/6 commands OK** | `out/recon/34-link.txt` |
+| `btstack-fetch` | clone BTstack at pinned commit into `vendor/btstack`, drop its `.git` | untouched | no (local) | `vendor/` |
+| `btsink-build` | cross-compile BTstack subset + `btsink/*.c` for armv7, fake-sign | untouched | no (local) | `out/bin/btsink` |
+| `btsink` | build, push, **unload BTServer (left unloaded)**, run the sink daemon, `killall btsink` first. Env: section 12 | **left unloaded** | yes, works (discoverable, bonded, A2DP signalling) | `out/recon/40-btsink.txt` |
 | `extract` | offline analysis of local binaries | n/a | n/a | `out/hcd*`, strings, help |
 | `stty` | termios peek on the tty path | loaded | yes, useless (`EBUSY`) | `out/recon/13` |
 | `all` | ping, verify, backup, recon, extract | untouched | yes | |
@@ -124,6 +133,34 @@ Toolchain (from `~/Developer/JellyfinTV`): `clang -target armv7-apple-ios8.0 -is
 After each stage that returns success, `bt.sh` runs `git add . && git commit -m "Stage <name> Complete"` (`--allow-empty`, so a rerun still leaves a marker; a failed commit, such as no git identity, is reported but does not fail the stage). `all` commits once per sub-stage.
 - "Complete" means the script **ran to the end**. Stages ending in `| tee` return tee's status, so a stage whose remote part failed still counts as complete. **Read the output file.**
 - **The repo tracks every file** (`.gitignore` is intentionally empty): Apple's `BlueTool`/`BTServer`, the Broadcom firmware blobs in `out/hcd/`, full disassembly (`out/BTServer.s` is about 17 MB), backups and built binaries, plus logs containing **this box's BD_ADDR and other identifiers.** Keep the repo private, or review it before publishing: it redistributes Apple and Broadcom code. If a file approaches hosting limits (GitHub warns at 50 MB and blocks at 100 MB), that is the first thing to revisit. Files like `.DS_Store` are tracked too.
+
+## 5b. The A2DP sink daemon (`btsink`, BTstack port)
+
+Decision (details in `A2DP_SINK_PROGRESS.md`, D1/D2): **port BTstack**, do not patch Apple's BTServer (closed, 17 MB of disassembly, XPC-coupled, no sink code), do not write our own L2CAP/SDP/AVDTP/SSP. BTstack is plain C with a select()-based POSIX run loop and already has A2DP sink, AVDTP, SSP, AVRCP and an SBC decoder. Pinned at `80847419689c627717684551d3dde0e8c47299cf`.
+
+**Design.** BTstack's stock H4 transport sits on a custom `btstack_uart_t` (`btsink/btstack_uart_ctl.c`) that replaces "open a tty" with the section 4 recipe: ctl socket, `TIOCSETA` sockopt (3 Mbaud, RTS/CTS), hold `/dev/btwake`, non-blocking fd driven by BTstack's run loop. No chipset driver (firmware already running), no baud change.
+
+**Files.** `btsink/btsink_main.c` (init, GAP, scan, pairing, link-key store, run-time modes), `btsink/a2dp.c` (SDP A2DP-sink record, SBC endpoint, AVDTP events, media packet counter), `btsink/btstack_uart_ctl.c`, `btsink/btstack_config.h` (classic only, BLE off), `btsink/ios_compat.h`, `btsink/sources.txt`.
+
+**What runs, verified on the box** (`out/recon/40-btsink.txt`):
+- **Bring-up.** BTstack sent `HCI_Reset`, read version/name/commands/BD_ADDR/buffer size/features, set event masks, Simple Pairing on, inquiry mode 0, class of device `0x200414`, name, EIR, page-scan settings, scan enable. **Every command was accepted. No Broadcom vendor commands and no firmware load were needed.** So BTServer's own init is not required. [device]
+- **Scan and discoverable.** Own inquiry loop found a Samsung TV, a headset-class device and a MacBook, with name requests. Another device sees us as "Apple TV (BT sink)". [device]
+- **Pairing, sink role.** A Mac (`88:66:5A:0A:DE:4C`, CoD 0x380104) connected; `pairing started, ssp 1, initiator 0`; user-confirmation auto-accepted; link key type 4 stored in `/var/mobile/bt/btsink_6C-94-F8-EC-7D-C2.tlv`; `[pair] complete ... (BONDED)`. IO capability NoInputNoOutput, bondable. [device]
+- **SDP.** The Mac queried our SDP server (service search and attribute request) and got the A2DP sink record (service class 0x110B). [device]
+- **AVDTP/A2DP.** Signalling channel on PSM 0x19; Discover, Get_All_Capabilities, Set_Configuration, Open all answered. Configured SBC: 44100 Hz, joint stereo, 16 blocks, 8 subbands, loudness allocation, bitpool 2..53. The media L2CAP channel opened (flush timeout 200 ms). [device]
+- **Media data: none.** The Mac never sent AVDTP Start. About 16 s after open it sent Close, then disconnected (reason 0x13). `stream stopped after 0 packets`. [device]
+- **Clean shutdown** at the timer: HCI power off, exit 0. [device]
+
+**Not yet verified on the box:** actual SBC audio packets, link key reuse after a daemon restart (the code lists bonded devices at start, check the next run says `1 bonded device(s)`), we-initiate pairing (`BTSINK_PAIR`), reconnect, long sessions, phone as source (the evidence is from a Mac).
+
+**Quirks and pitfalls learned (so nobody repeats them):**
+- iPhoneOS 9.3 SDK has no `clock_gettime`/`CLOCK_MONOTONIC` (added in iOS 10). `ios_compat.h` shims it with `mach_absolute_time`, force-included via `-include` in `btsink-build` only.
+- Do not include `btstack.h` (pulls in SBC encoder headers); include `bluetooth.h`, `gap.h`, `btstack_event.h` explicitly. `btstack_crypto.c` is BLE-only and excluded; BLE is off (`LE support 0` in BTstack's view even though the controller supports LE).
+- One run was SIGKILLed (exit 137) before printing anything, right after re-pushing a binary over the previous one. Hypothesis, **not proven**: iOS kills a binary whose in-place-overwritten code signature is stale. `push_tool` now `rm -f`s the target first, and the stage prints `ls` + `dmesg` on exit codes >= 128. It worked afterwards.
+- The ctl is exclusive: a leftover `btsink` blocks the next one, so the stage runs `killall btsink` first. `launchctl unload` prints "Could not find specified service" when BTServer is already unloaded, harmless.
+- Inquiry results show `rssi=0` because BTstack sets inquiry mode 0 (standard results). Cosmetic.
+- `BTSINK_UNTIL_REQUEST=1` is a test mode: passive, exits 30 s after the first incoming connection request. **There is no real "stay running as a service" mode yet.**
+- BTstack is free for personal, non-commercial use only. Do not redistribute binaries commercially. The repo vendors the source.
 
 ## 6. Evidence index
 
@@ -140,6 +177,8 @@ After each stage that returns success, `bt.sh` runs `git add . && git commit -m 
 | `out/recon/31-hci-probe.txt` | connect OK after unload, silence without baud/wake |
 | `out/recon/32-bluetool-cli.txt` | `t1` silent, `t2` (wake) full identity |
 | `out/recon/33-trace.txt` | **the recipe in section 4** |
+| `out/recon/40-btsink.txt` | **BTstack running on the box: init, discoverable, SSP pairing, link key, SDP, AVDTP/SBC config, media channel open** (final good run, with HCI dump) |
+| `A2DP_SINK_PROGRESS.md` | stage tracker, decision log, per-run history |
 
 ## 7. Wrong turns and corrections (so nobody repeats them)
 
@@ -149,16 +188,17 @@ After each stage that returns success, `bt.sh` runs `git add . && git commit -m 
 - **`stty` path**: `Resource busy`, and this box's `stty -f` rejected my syntax. Nothing learned. Termios is reachable only through the ctl socket's sockopts.
 - **First `hci_probe`** was silent because of missing baud and wake, not because the HCI framing guess was wrong. (My ranking before the trace was "wake, then framing, then baud". Framing was fine.)
 - My early guess that the chip variant was Monopoly or Cent from Wi-Fi file names was never verified and is now moot.
+- **"Mac connects then hangs up, no pairing"** (run 3): we advertised an audio-sink class of device but published no SDP record and no AVDTP channel. Registering the A2DP sink (SDP + PSM 0x19) fixed it: the next attempt paired and stayed connected. Cause is inferred from the before/after, not from the Mac's side.
 
 ## 8. Known limitations and risks
 
-1. **Our transport is proven only for a short, single session.** `link` ran for a few seconds: 6 command/event round trips. Not yet exercised: **ACL data packets**, long-running operation, behavior after the chip sleeps, close-and-reconnect, and whether a one-shot 4-byte `send` is always accepted (it worked here).
-2. **BTServer's own init sequence is unknown.** BlueTool only did `hci info`. BTServer presumably sends event masks, SSP mode, class of device, name, LE setup and possibly Broadcom vendor commands. A new stack will send its own, but Broadcom-specific needs (sleep/LPM parameters, PCM/I2S, SCO routing) are **[unverified]**. We hold `/dev/btwake`, so LPM should not bite while running.
+1. **Transport is proven for short sessions with ACL data.** `link` did 6 command round trips. `btsink` has since run a ~60 s session with SDP/AVDTP/L2CAP data and a clean shutdown. Still not exercised: **hours of operation, sustained audio-rate ACL traffic**, behavior after the chip sleeps, and close-and-reconnect without restarting the daemon.
+2. **BTServer's own init sequence is still unknown, and turned out not to matter for basic operation.** BTstack's own init (section 5b) was accepted in full without Broadcom vendor commands. Broadcom-specific needs for sustained streaming (sleep/LPM parameters, any coexistence settings) are **[unverified]**. We hold `/dev/btwake`, so LPM should not bite while running. PCM/SCO routing is irrelevant for A2DP (data goes over ACL).
 3. **Cold-boot behavior is unknown.** The chip may be unpowered or unloaded until BlueTool's `boot` script runs. `BlueTool -F boot` is assumed to do that, never run.
 4. **Audio output is completely unexplored.** Frameworks exist (AudioToolbox, CoreAudio, AVFoundation, Celestial, `mediaserverd`, private AirPlayReceiver). Whether a root launchd daemon can play PCM to HDMI/optical, and how routing is chosen, is unknown.
-5. **SBC decoding is not in Apple's stack.** We must bring our own decoder (BTstack's bundled decoder or libsbc) built for armv7.
+5. **SBC decoding is not in Apple's stack and is not wired up yet.** BTstack ships a decoder (`btstack_sbc_decoder_bluedroid.c` plus its `3rd-party/bluedroid` sources). Not yet in `sources.txt`, never built for armv7.
 6. **Feature bits were decoded from memory** of the Core spec (section 4b) and the supported-commands bitmap is not decoded. Before relying on a specific bit (for example SSP or EDR), check it against the spec.
-7. **BTstack licensing:** it has non-commercial/commercial license terms. **Check the current terms before committing to it.**
+7. **BTstack licensing:** free for personal, non-commercial use only (clause 4 of `vendor/btstack/LICENSE`); a commercial license is required otherwise. Fine for this project. Do not ship binaries commercially.
 8. **Wi-Fi/BT coexistence:** it is a combo chip on 2.4 GHz. Streaming over Wi-Fi at the same time may stutter. Untested.
 9. **Not persistent.** `launchctl unload` without `-w` should not survive a reboot (BTServer would come back and grab the ctl). A real solution needs BTServer disabled persistently and our daemon started by launchd. Neither is done. [inference]
 10. **No stage reloads BTServer.** Each unloading stage (`hci`, `bluetool`, `trace`, `link`) leaves it unloaded and prints the reload command at the end. If ssh drops mid-run there is nothing to restore, because the state is already "unloaded". `run_t` kills the local ssh client but can leave remote processes and orphan `sleep`s.
@@ -168,15 +208,23 @@ After each stage that returns success, `bt.sh` runs `git add . && git commit -m 
 
 ## 9. Next steps (in order)
 
-0. **Done: `bash bt.sh link`** passed 6/6 (section 4b). If a later change breaks it, re-run `link` first; `bluetool` gives a side-by-side with Apple's own tool.
-1. **Audio-out feasibility, independent of Bluetooth.** Add a small `tools/tone.c` using AudioQueue or AudioUnit from the iPhoneOS 9.3 SDK. Run it as root from the shell, then from a launchd job. Does a tone come out of HDMI/optical? What decides the route (Celestial, `mediaserverd`, AirPlayReceiver)? This is the biggest unknown and could kill the project, so do it early. Add as stage `tone`.
-2. **Capture BTServer's init** (optional but valuable): trace which HCI commands it sends after boot and which BlueTool scripts it asks for (`boot`, `deepsleep`). Increase the hex cap in `trace.c` (now 48 bytes) for writes. Try `DYLD_INSERT_LIBRARIES` via a copied launchd plist with a different label and `EnvironmentVariables`.
-3. **Test cold-boot bring-up:** with BTServer unloaded, run `BlueTool -F boot` (or `BT_BOOT=1 bash bt.sh bluetool`), then `hci_probe`. Needed so our daemon can start the chip without BTServer.
-4. **HCI transport for BTstack** (`hci_transport` over the ctl socket). Reuse `hci_probe`'s connect, termios, `/dev/btwake` and 1:1 H4 framing. Use BTstack's POSIX run loop with the socket fd as a data source. Chipset layer: `none` (firmware already loaded). Skip baud-change steps (already 3 Mbaud). Build with the JellyfinTV toolchain.
-5. **A2DP sink first, PCM to a file.** Prove pairing, SDP, AVDTP, SBC decode and the stream using a recorded file before touching audio output. Class of device audio sink, SSP just-works, auto-accept, local name, discoverable mode.
-6. **Wire PCM to the audio output** found in step 1. Optional: AVRCP and volume.
-7. **Persistence:** disable BTServer persistently (`launchctl unload -w`), start BlueTool boot then our daemon from a launchd plist with KeepAlive. Handle reconnects and chip sleep.
-8. **Fallbacks if step 1 fails or the stack port stalls:** a Raspberry Pi Zero 2 W with BlueALSA/PipeWire (hours of work), a ~$20 A2DP receiver into the amp, or keep the ATV3 as an AirPlay receiver only.
+**Done so far:** HCI transport (`link`, 6/6), BTstack port booting the chip, discoverable, SSP pairing with link-key storage, SDP + AVDTP + SBC negotiation, media L2CAP channel open (section 5b, tracker S0 to S5a).
+
+**Goal now: get real A2DP data streamed into the iOS SDK audio frameworks** (AudioToolbox/CoreAudio from the iPhoneOS 9.3 SDK). In this order:
+
+1. **Prove audio-out feasibility without Bluetooth (tracker S7a).** Write `tools/tone.c` (AudioQueue first, AudioUnit if that fails), build with the JellyfinTV toolchain, run as root over ssh, then from a launchd job. Does a tone come out of HDMI or optical? What picks the route (Celestial, `mediaserverd`, AirPlayReceiver)? Do we need an audio session, entitlements, or `mediaserverd` running? **This is still the biggest unknown and can still kill the project.** Add as stage `tone`. It needs no Bluetooth and no BTServer unload, so it can be done first.
+2. **Get real media packets (tracker S5a exit).** The Mac opened the stream but never sent Start. Add a real service mode to `btsink` (stay running, accept repeated connections, no 30 s exit; keep `BTSINK_UNTIL_REQUEST` for tests). Then play music from a phone (iPhone or Android) and confirm `[a2dp] STREAM STARTED` and `[a2dp] media: N packets`. Also check the bond is reused on the next run (`1 bonded device(s)`).
+3. **SBC decode to PCM (tracker S5b).** Add BTstack's `btstack_sbc_decoder_bluedroid.c` and the `3rd-party/bluedroid/decoder` sources to `sources.txt`, build for armv7, decode the media packets (RTP header, SBC payload header with frame count, SBC frames). Write a WAV file first and compare it with the source track on a PC. Keeps the decoder and the audio output separately testable.
+4. **Stream decoded PCM into CoreAudio (tracker S7b).** Implement BTstack's `btstack_audio_sink_t` (`src/btstack_audio.h`; see the stock `btstack_audio_*_sink_get_instance` implementations) on top of the AudioQueue/AudioUnit path proven in step 1:
+   - 16-bit stereo at the rate from the SBC config (44.1 or 48 kHz); handle a mid-stream reconfigure.
+   - ring buffer between the run loop (select-based, one thread) and the audio callback thread; lock-free or minimal locking; underrun means insert silence, never block the run loop; overrun means drop oldest.
+   - start/stop/pause with AVDTP start/suspend; flush on stop.
+   - measure latency and lip-sync drift; the 200 ms flush timeout and BTstack's buffering decide it.
+5. **"From" direction (optional, tracker S4/S5 variant).** If we also want the box to act as a source with our own stack: BTstack has `a2dp_source` and an SBC encoder, fed from `btstack_audio_source_t` (a capture path). Stock BTServer already does A2DP source, and **capturing what the Apple TV plays is probably not possible on iOS without a loopback device [inference, unverified]**, so confirm the use case before building it. Also pending: test `BTSINK_PAIR` (we initiate pairing) on the device.
+6. **AVRCP** (volume, play/pause, metadata), optional.
+7. **Persistence (tracker S8):** disable BTServer persistently (`launchctl unload -w`), start BlueTool boot if the cold-boot test needs it, then our daemon from a launchd plist with KeepAlive. Handle reconnects and chip sleep. Test a cold boot (`BlueTool -F boot`, [unverified]).
+8. **Optional, useful anytime:** capture BTServer's init and BlueTool boot scripts (`trace`), decode the supported-commands bitmap, check the feature bits against the spec, soak-test an hour of streaming with Wi-Fi active.
+9. **Fallbacks if step 1 fails or CoreAudio will not cooperate:** a Raspberry Pi Zero 2 W with BlueALSA/PipeWire (hours of work), a ~$20 A2DP receiver into the amp, or keep the ATV3 as an AirPlay receiver only.
 
 ## 10. Open questions
 
@@ -186,6 +234,9 @@ After each stage that returns success, `bt.sh` runs `git add . && git commit -m 
 - What does `/dev/btpoweroff` do and how (the `power` command was not traced)?
 - Does the ctl allow `sc_unit` != 0 concurrently?
 - Is `/etc/bluetool/<chip>.boot.script` honored as an override?
+- Why did the Mac close the AVDTP stream ~16 s after opening it without ever starting playback? (Nothing was playing, probably; unconfirmed. Retest with a phone playing audio.)
+- Does the stored link key (type 4) survive a daemon restart and let the peer reconnect without re-pairing?
+- Can a root daemon open an audio route to HDMI/optical at all, and does it need `mediaserverd`/Celestial state? (Step 1 of section 9.)
 
 ## 11. Recovery cheat sheet
 
@@ -194,6 +245,10 @@ After each stage that returns success, `bt.sh` runs `git add . && git commit -m 
 sh tools/atv.sh 192.168.1.67 'launchctl load /System/Library/LaunchDaemons/com.apple.BTServer.plist'
 # who is running
 sh tools/atv.sh 192.168.1.67 'ps aux | grep -E "BlueTool|BTServer" | grep -v grep'
+# kill a stuck sink daemon (it holds the ctl)
+sh tools/atv.sh 192.168.1.67 'killall btsink'
+# forget all bonds (also: BTSINK_FORGET=1 on the next run)
+sh tools/atv.sh 192.168.1.67 'rm -f /var/mobile/bt/btsink_*.tlv'
 # clean up pushed tools
 sh tools/atv.sh 192.168.1.67 'rm -rf /var/mobile/bt'
 ```
@@ -202,3 +257,8 @@ A power cycle should bring BTServer back (unload was not persistent). IR remote 
 ## 12. Environment variables for `bt.sh`
 
 `ATV_IP` (default 192.168.1.67), `ATV_PASSWORD` (default `alpine`), `PYTHON` (default `python3`), `JFTV` (default `~/Developer/JellyfinTV`, must contain `vendor/sdk/iPhoneOS9.3.sdk`), `HCI_YES=1` (skip confirmation prompts), `BT_BOOT=1` (`bluetool` stage also runs `BlueTool -F boot`).
+
+For `bt.sh btsink` (all optional): `BTSINK_SECS` (run time, default 60; 600 with `BTSINK_UNTIL_REQUEST`), `BTSINK_NAME` (local name, default "Apple TV (BT sink)"), `BTSINK_SCAN=0|1` (own inquiry loop), `BTSINK_UNTIL_REQUEST=1` (passive, exit 30 s after the first incoming connection request), `BTSINK_PAIR=aa:bb:cc:dd:ee:ff` (we initiate pairing, then exit; untested on device), `BTSINK_FORGET=1` (delete stored link keys first), `BTSINK_HCIDUMP=1` (print every HCI/ACL packet), `BTSINK_DIR` and `BTSINK_BAUD` (daemon-side only, not forwarded by the stage). Typical run that produced the good log:
+```sh
+HCI_YES=1 BTSINK_UNTIL_REQUEST=1 BTSINK_HCIDUMP=1 bash bt.sh btsink
+```
