@@ -391,7 +391,8 @@ cmd_tone() {
 cmd_btsink_start() {
   cmd_btsink_build && push_tool btsink || return 1
   run "launchctl unload $BT_PLIST 2>/dev/null; killall btsink 2>/dev/null; sleep 2
-cd /var/mobile/bt && BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN=0 BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' BTSINK_WAV='${BTSINK_WAV:-}' ( nohup /var/mobile/bt/btsink 0 > /var/mobile/bt/btsink.log 2>&1 < /dev/null & )
+cd /var/mobile/bt && export BTSINK_NAME='${BTSINK_NAME:-Apple TV (BT sink)}' BTSINK_SCAN=0 BTSINK_HCIDUMP='${BTSINK_HCIDUMP:-0}' BTSINK_WAV='${BTSINK_WAV:-}'
+( nohup /var/mobile/bt/btsink 0 > /var/mobile/bt/btsink.log 2>&1 < /dev/null & )
 sleep 3; ps ax | grep -v grep | grep btsink; tail -5 /var/mobile/bt/btsink.log"
   reload_hint
 }
