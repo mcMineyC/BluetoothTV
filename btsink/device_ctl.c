@@ -31,6 +31,7 @@
 #include "hci_cmd.h"
 
 #include "device_ctl.h"
+#include "state_sock.h"
 
 #define MAX_FOUND        32
 #define MAX_KNOWN        32
@@ -399,6 +400,7 @@ static void write_state(void)
     fprintf(f, ",\n  \"updated_at\": %.3f\n}\n", t);
     fclose(f);
     rename(tmp, json_path);
+    state_sock_publish_file("bluetooth", json_path);
 }
 
 // ---- power, visibility, pairing mode ----
@@ -1071,6 +1073,7 @@ void device_ctl_shutdown(void)
         if (f) {
             fprintf(f, "{ \"running\": false, \"power\": %s, \"updated_at\": %.3f }\n", powered ? "true" : "false", now_s());
             fclose(f);
+            state_sock_publish_file("bluetooth", json_path);
         }
     }
     if (tlv_open) btstack_tlv_posix_deinit(&tlv_context);

@@ -18,11 +18,11 @@ extern NSString *const BTVStateChangedNotification;
 // ---- daemon bridge ------------------------------------------------------------
 @interface BTVBridge : NSObject
 + (BTVBridge *)shared;
-- (void)start;                                  // poll the state files (idempotent)
-@property (nonatomic, readonly) NSDictionary *bt;   // bluetooth.json, @{} if missing
-@property (nonatomic, readonly) NSDictionary *np;   // nowplaying.json, @{} if missing
-@property (nonatomic, readonly) BOOL running;       // btsink is up
-- (BOOL)send:(NSString *)command;               // NO when the FIFO has no reader
+- (void)start;                                  // connect to btsink.sock, reconnect when it drops (idempotent)
+@property (nonatomic, readonly) NSDictionary *bt;   // bluetooth state (as bluetooth.json), @{} while disconnected
+@property (nonatomic, readonly) NSDictionary *np;   // now-playing state (as nowplaying.json), @{} while disconnected
+@property (nonatomic, readonly) BOOL running;       // connected and btsink reports running
+- (BOOL)send:(NSString *)command;               // NO when not connected
 - (NSString *)nameForAddress:(NSString *)address;   // paired/found name, else the address
 @end
 

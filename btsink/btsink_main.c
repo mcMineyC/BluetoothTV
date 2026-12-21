@@ -41,6 +41,7 @@
 #include "l2cap.h"
 #include "a2dp.h"
 #include "media_ctl.h"
+#include "state_sock.h"
 #include "btstack_util.h"
 #include "device_ctl.h"
 
@@ -115,6 +116,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t * pack
             printf("HCI off, bye\n");
             media_ctl_shutdown();
             device_ctl_shutdown();
+            state_sock_close();
             exit(0);
             break;
         default:

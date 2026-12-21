@@ -31,7 +31,7 @@ btsink must be running (`bash bt.sh btsink-start`); without it the screen says s
 
 ## How it fits together
 
-- `BTVBridge` polls `bluetooth.json` and `nowplaying.json` (one `stat` each every 0.4 s, re-read on mtime change), posts `BTVStateChanged`, and writes commands into the FIFO (`O_NONBLOCK`; no reader = daemon down).
+- `BTVBridge` connects to btsink's socket `/var/mobile/bt/btsink.sock` (S10, `state_sock.c`). The daemon pushes both states on connect and every change after that, and the bridge posts `BTVStateChanged`. Commands go back over the same socket. EOF means the daemon is gone: the state is cleared, `running` turns NO, and the bridge retries every second. Seen after `killall btsink`: launchd restarted the daemon and the app was back within ~1 s. No polling and no pid check any more.
 - `BTVPresenter` starts from the bundle constructor, so it runs whenever AppleTV.app runs, not only while the app is open:
   - **pairing prompt** pushed on top of anything while `bluetooth.json` has `pairing`, popped when it is gone. It wakes the screensaver (`ATVScreenSaverManager _updateActivity:`).
   - **Now Playing opens** when a connected source changes to `playing`, if "Show Now Playing" is Automatically (default). It does not open over a controller whose class name contains Player/Video/Movie [inference: covers FRKPlayer and the stock players].

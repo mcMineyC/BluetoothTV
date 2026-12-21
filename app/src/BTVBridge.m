@@ -1,11 +1,12 @@
-// BTVBridge: reads btsink's state files and writes commands into its FIFO.
-// Polling one stat() per file every 0.4 s is cheap and survives either side restarting.
+// BTVBridge: connects to btsink's socket (/var/mobile/bt/btsink.sock). The daemon pushes its state on every change,
+// one JSON line per message: {"topic": "bluetooth"|"nowplaying", "state": {...}}; a new connection gets both first.
+// Commands go back over the same socket, one per line. EOF = daemon gone: reconnect every second.
 
 #import "BTV.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <signal.h>
-#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 NSString *const BTVStateChangedNotification = @"BTVStateChanged";
@@ -34,9 +35,11 @@ NSArray *BTVArray(id d, NSString *k) {
 }
 
 @implementation BTVBridge {
-    NSTimer *_timer;
-    struct timespec _btTime, _npTime;
-    BOOL _running;
+    int _fd;
+    dispatch_source_t _read;
+    NSMutableData *_pending;            // bytes after the last '\n'
+    NSTimer *_retry;
+    BOOL _started, _running;
 }
 
 + (BTVBridge *)shared {
@@ -46,65 +49,95 @@ NSArray *BTVArray(id d, NSString *k) {
 }
 
 - (instancetype)init {
-    if ((self = [super init])) { _bt = @{}; _np = @{}; }
+    if ((self = [super init])) { _bt = @{}; _np = @{}; _fd = -1; _pending = [NSMutableData data]; }
     return self;
 }
 
 - (void)start {
-    if (_timer) return;
-    [self poll];
-    _timer = [NSTimer timerWithTimeInterval:0.4 target:self selector:@selector(poll) userInfo:nil repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:_timer forMode:NSRunLoopCommonModes];
+    if (_started) return;
+    _started = YES;
+    [self connect];
+    _retry = [NSTimer timerWithTimeInterval:1.0 target:self selector:@selector(connect) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:_retry forMode:NSRunLoopCommonModes];
 }
 
-static BOOL ReadIfChanged(NSString *path, struct timespec *last, NSDictionary **out) {
-    struct stat st;
-    if (stat(path.fileSystemRepresentation, &st) != 0) {
-        if (last->tv_sec == 0 && last->tv_nsec == 0 && [*out count] == 0) return NO;
-        memset(last, 0, sizeof *last);
-        *out = @{};
-        return YES;
-    }
-    if (st.st_mtimespec.tv_sec == last->tv_sec && st.st_mtimespec.tv_nsec == last->tv_nsec) return NO;
-    NSData *data = [NSData dataWithContentsOfFile:path];
-    id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
-    if (![obj isKindOfClass:[NSDictionary class]]) return NO;   // half-written: try again next tick
-    *last = st.st_mtimespec;
-    if ([obj isEqual:*out]) return NO;
-    *out = obj;
-    return YES;
+- (void)connect {
+    if (_fd >= 0) return;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    strlcpy(a.sun_path, (BTV_DIR @"/btsink.sock").fileSystemRepresentation, sizeof a.sun_path);
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) { close(fd); return; }   // daemon not up: next tick
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    _fd = fd;
+    [_pending setLength:0];
+    _read = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
+    __weak BTVBridge *weak = self;
+    dispatch_source_set_event_handler(_read, ^{ [weak readAvailable]; });
+    dispatch_source_set_cancel_handler(_read, ^{ close(fd); });
+    dispatch_resume(_read);
+    FRKLog(@"connected to btsink");
 }
 
-- (void)poll {
-    @try {
-        NSDictionary *bt = _bt, *np = _np;
-        BOOL changed = ReadIfChanged(BTV_DIR @"/bluetooth.json", &_btTime, &bt);
-        changed |= ReadIfChanged(BTV_DIR @"/nowplaying.json", &_npTime, &np);
-        _bt = bt; _np = np;
-        BOOL running = BTVBool(_bt, @"running");
-        int pid = (int)BTVNum(_bt, @"pid");
-        // a killed daemon cannot mark itself stopped: check that its pid still exists (EPERM = exists, owned by root)
-        if (running && pid > 0 && kill(pid, 0) != 0 && errno == ESRCH) running = NO;
-        if (running != _running) { _running = running; changed = YES; }
-        if (changed) [[NSNotificationCenter defaultCenter] postNotificationName:BTVStateChangedNotification object:self];
-    } @catch (NSException *e) {
-        FRKLog(@"poll: %@", e);
+- (void)disconnect {
+    if (_fd < 0) return;
+    dispatch_source_cancel(_read);      // closes the fd
+    _read = nil;
+    _fd = -1;
+    _bt = @{}; _np = @{};
+    _running = NO;
+    FRKLog(@"btsink connection closed");
+    [[NSNotificationCenter defaultCenter] postNotificationName:BTVStateChangedNotification object:self];
+}
+
+- (void)readAvailable {
+    char buf[16384];
+    BOOL changed = NO;
+    for (;;) {
+        ssize_t n = recv(_fd, buf, sizeof buf, 0);
+        if (n > 0) { [_pending appendBytes:buf length:(NSUInteger)n]; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EAGAIN) break;
+        changed |= [self takeLines];
+        [self disconnect];              // EOF or error: the daemon went away
+        return;
     }
+    if ([self takeLines] || changed)
+        [[NSNotificationCenter defaultCenter] postNotificationName:BTVStateChangedNotification object:self];
+}
+
+// Applies every complete line; YES if the state changed.
+- (BOOL)takeLines {
+    BOOL changed = NO;
+    const char *bytes = _pending.bytes;
+    NSUInteger len = _pending.length, from = 0;
+    for (NSUInteger i = 0; i < len; i++) {
+        if (bytes[i] != '\n') continue;
+        NSData *line = [NSData dataWithBytesNoCopy:(void *)(bytes + from) length:i - from freeWhenDone:NO];
+        from = i + 1;
+        id msg = [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL];
+        NSDictionary *state = BTVDictFor(msg, @"state");
+        if (!state) continue;
+        NSString *topic = BTVStr(msg, @"topic");
+        if ([topic isEqualToString:@"bluetooth"] && ![state isEqual:_bt]) { _bt = state; changed = YES; }
+        else if ([topic isEqualToString:@"nowplaying"] && ![state isEqual:_np]) { _np = state; changed = YES; }
+    }
+    if (from) [_pending replaceBytesInRange:NSMakeRange(0, from) withBytes:NULL length:0];
+    BOOL running = _fd >= 0 && BTVBool(_bt, @"running");
+    if (running != _running) { _running = running; changed = YES; }
+    return changed;
 }
 
 - (BOOL)running { return _running; }
 
 - (BOOL)send:(NSString *)command {
-    NSString *line = [command stringByAppendingString:@"\n"];
-    const char *bytes = line.UTF8String;
-    int fd = open((BTV_DIR @"/btsink.cmd").fileSystemRepresentation, O_WRONLY | O_NONBLOCK);
-    if (fd < 0) { FRKLog(@"send '%@': %s", command, strerror(errno)); return NO; }
-    ssize_t n = write(fd, bytes, strlen(bytes));
-    close(fd);
+    if (_fd < 0) { FRKLog(@"send '%@': not connected", command); return NO; }
+    NSData *line = [[command stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    ssize_t n = send(_fd, line.bytes, line.length, 0);
     FRKLog(@"send '%@' -> %zd", command, n);
-    // the daemon answers by rewriting bluetooth.json; look sooner than the next tick
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self poll]; });
-    return n > 0;
+    return n == (ssize_t)line.length;   // the answer arrives as a pushed state change
 }
 
 - (NSString *)nameForAddress:(NSString *)address {

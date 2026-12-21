@@ -6,6 +6,7 @@
  * Target (Category 2): the phone sets our absolute volume; we map it onto the AudioQueue gain.
  *
  * State for a UI: <dir>/nowplaying.json (atomic rewrite). Commands: <dir>/btsink.cmd (FIFO, line based).
+ * The app uses <dir>/btsink.sock instead: state pushed on change, commands back (state_sock.h).
  * Example:  echo toggle > /var/mobile/bt/btsink.cmd ;  cat /var/mobile/bt/nowplaying.json
  *
  * Cover art (AVRCP 1.6 BIP over OBEX/L2CAP ERTM) is not implemented yet: needs goep_client + avrcp_cover_art_client
@@ -36,6 +37,7 @@
 #include "audio_out.h"
 #include "media_ctl.h"
 #include "device_ctl.h"
+#include "state_sock.h"
 
 static uint8_t sdp_controller_record[200];
 static uint8_t sdp_target_record[200];
@@ -103,6 +105,7 @@ static void write_state(void)
     fprintf(f, "  \"volume\": %d,\n  \"artwork\": null,\n  \"updated_at\": %.3f\n}\n", np.volume, now_s());
     fclose(f);
     rename(tmp, state_path);
+    state_sock_publish_file("nowplaying", state_path);
 }
 
 static void clear_track(void)
@@ -436,6 +439,7 @@ void media_ctl_setup(const char * dir)
 
     audio_out_set_volume((uint8_t) np.volume);
     cmd_open(dir);
+    state_sock_open(dir, &run_command);   // push channel for the app; same commands as the FIFO
     write_state();
     printf("[avrcp] controller + target SDP records registered\n");
 }

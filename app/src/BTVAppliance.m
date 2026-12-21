@@ -1,4 +1,4 @@
-// BluetoothTV appliance entry: main-menu icon, start-up (theme, state polling, presenter), the entry
+// BluetoothTV appliance entry: main-menu icon, start-up (theme, btsink connection, presenter), the entry
 // point used by the Substrate hook (hook/BluetoothTVHook.m) and debug-channel commands.
 
 #import "BTV.h"

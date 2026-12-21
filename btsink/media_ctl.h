@@ -8,6 +8,7 @@
 //  - target (phone -> us): absolute volume, mapped to the AudioQueue gain
 // Metadata channel for a UI (an app on the box, or anything over ssh):
 //  - <state_dir>/nowplaying.json   rewritten atomically (tmp + rename) on every change, see write_state()
+//  - <state_dir>/btsink.sock       socket: the same state pushed on change + the same commands (state_sock.h)
 //  - <state_dir>/btsink.cmd        FIFO, one command per line:
 //        play | pause | toggle | stop | next | prev | vol <0..127> | refresh
 //        and the device commands of device_ctl.h (power, discoverable, pairing, name, scan, pair, connect,

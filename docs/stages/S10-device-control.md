@@ -14,7 +14,13 @@ Goal: everything the UI (S11) needs to manage Bluetooth, inside the daemon, behi
 | `pair <addr>` (dedicated bonding, then A2DP) | CODE | needs a phone in pairing mode |
 | Pairing approval on the TV | CODE + UI screenshots | needs a phone: see below |
 
-## Commands (FIFO `/var/mobile/bt/btsink.cmd`, one per line)
+## Socket `/var/mobile/bt/btsink.sock` (what the app uses)
+
+A Unix stream socket, mode 0666, up to 8 clients (`btsink/state_sock.c`). The daemon sends one JSON object per line, `{"topic": "bluetooth" | "nowplaying", "state": {...}}`. The `state` is exactly the content of the matching file below. A new client first gets the latest state of both topics, then every change. Clients send the command lines below over the same socket. Sends are non-blocking: a client that stops reading is dropped, so it can never stall the audio path; it reconnects and gets a fresh snapshot. EOF = daemon gone. Shell test: `nc -U /var/mobile/bt/btsink.sock` if `nc` is installed.
+
+The JSON files and the FIFO stay, for shell tools and tests.
+
+## Commands (FIFO `/var/mobile/bt/btsink.cmd` or the socket, one per line)
 
 ```
 power on|off              discoverable on|off        pairing code|auto        name <text>
