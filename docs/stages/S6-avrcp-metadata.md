@@ -1,4 +1,4 @@
-# S6. AVRCP: metadata channel and play/pause (CODE + partly DEVICE-OK)
+# S6. AVRCP: metadata channel and play/pause (DEVICE-OK with Android)
 
 Goal: expose now-playing details (artist, album, title, playback progress, artwork) to a UI on the box, and let that UI send play/pause/next/prev to the phone.
 
@@ -8,9 +8,9 @@ Goal: expose now-playing details (artist, album, title, playback progress, artwo
 | Play / pause / next / prev to the source | DEVICE-OK (pause) | `pause` suspended the Mac's stream, user confirmed Spotify paused. next/prev not tried |
 | Absolute volume from the source | DEVICE-OK | Mac volume changes moved the gain (78 to 84 of 127) |
 | Playback status (playing / paused / stopped) | DEVICE-OK | from notifications and GetPlayStatus. The Mac's status flaps between playing and stopped |
-| Title / artist / album / genre / track numbers | CODE, **no data from a Mac** | Mac never answers GetElementAttributes. Test with an iPhone/Android |
-| Length and position | CODE, **0/0 from a Mac** | Mac answers GetPlayStatus with length 0, position 0 |
-| Artwork | TODO | AVRCP 1.6 cover art (BIP over OBEX), see below |
+| Title / artist / album / genre / track numbers | DEVICE-OK (Android), **no data from a Mac** | Mac never answers GetElementAttributes. The test tracks had no genre. iPhone untested |
+| Length and position | DEVICE-OK (Android), **0/0 from a Mac** | Mac answers GetPlayStatus with length 0, position 0 |
+| Artwork | DEVICE-OK (Android) | AVRCP 1.6 cover art, see below |
 | Metadata file + command FIFO | DEVICE-OK | see interface below |
 
 ## Interface for a UI (`btsink/media_ctl.c`)
@@ -49,12 +49,21 @@ Why a file + FIFO rather than a socket or XPC: the consumer will be an Apple TV 
 - In the first service run the Mac did not answer GetCapabilities at all on its reconnect. Later connections did.
 - Conclusion [inference]: macOS acts as an AVRCP target for transport control and status only. Metadata needs a phone. **Next: pair an iPhone (iOS sends title/artist/album/length/position) and an Android phone, and capture with `BTSINK_HCIDUMP=1`.**
 
-## Artwork (TODO)
+## Artwork (`btsink/cover_art.c`, DEVICE-OK with Android, 2026-12-21)
 
-AVRCP 1.6 cover art: the controller gets an image handle in GetElementAttributes (attribute 8, `AVRCP_MEDIA_ATTR_DEFAULT_COVER_ART`), then fetches the JPEG over a separate OBEX (BIP) connection on L2CAP in ERTM mode. BTstack supports it (`avrcp_cover_art_client.c`, `goep_client.c`, `obex_*.c`; see `example/a2dp_sink_demo.c`). Needed:
-- `btstack_config.h`: `ENABLE_L2CAP_ENHANCED_RETRANSMISSION_MODE`, `ENABLE_GOEP_L2CAP`, `ENABLE_AVRCP_COVER_ART`; add the controller feature bit `AVRCP_CONTROLLER_SUPPORTED_FEATURE_COVER_ART_GET_LINKED_THUMBNAIL` to our SDP record.
-- Sources: `avrcp_cover_art_client.c`, `goep_client.c`, `obex_parser.c`, `obex_message_builder.c`, `obex_srm_client.c`, `obex_iterator.c` (check the `a2dp_sink_demo` link line in `example/Makefile.inc`).
-- Write the thumbnail to `/var/mobile/bt/artwork.jpg` and set `"artwork": "/var/mobile/bt/artwork.jpg"` (with a counter or hash so a UI knows it changed).
-- Source support: iOS 13+ and recent Android send cover art. The Mac will not (no metadata at all). Do this after the phone metadata test passes.
+AVRCP 1.6 cover art: a second connection to the phone (BIP over OBEX over L2CAP ERTM), using BTstack's `avrcp_cover_art_client.c`.
+1. After GetCapabilities we connect it. The phone's PSM comes from its AVRCP SDP record. Our controller record advertises the three cover art feature bits.
+2. The phone only gives out image handles while that connection is up, so the metadata is requested again once it opens, now with attribute 8 (the handle).
+3. Per new handle: GetImageProperties, then GetImage with the best JPEG (largest edge up to 640 px). Fallback: GetLinkedThumbnail.
+4. The image goes to `/var/mobile/bt/artwork-<n>.jpg` and its path into `"artwork"` (`null` = none). Every image has a new path; the old file is deleted. The previous image stays until the new one has arrived. Tracks with the same handle reuse the file.
+
+Log lines: `[art] ...` in btsink.log, including the sizes the phone offers.
+
+Findings:
+- moto g 2026 offers **only 200x200** (30 to 45 KB). The TV shows it at 540 px, so it looks soft. That is the phone's limit.
+- Tested: first connect, next, fast double next, same-album tracks, disconnect and reconnect. No audio underruns in the reports seen during transfers.
+- BTstack never emits `NOW_PLAYING_INFO_DONE` for an unfragmented answer (`list_size` counts the attribute-count byte, `list_offset` does not). `media_ctl.c` uses a 200 ms timer after the last attribute instead.
+- BTstack refuses a metadata request (0x0c) while another AVRCP command is pending, often our own position poll. `request_info()` retries every 100 ms; before, such a request was lost.
+- Untested: iPhone, tracks without artwork, the thumbnail fallback.
 
 Back to the index: [`HANDOFF.md`](../../HANDOFF.md).
