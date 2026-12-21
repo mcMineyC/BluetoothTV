@@ -98,12 +98,12 @@ With the S8 service installed, BTServer stays disabled across power cycles and `
 
 Things learned the hard way. Read before touching the box or git.
 
+**Generic notes live in FRKit's `HANDOFF.md`** ([on GitHub](https://github.com/mcMineyC/FRKit/blob/agent-handoff/HANDOFF.md) until PR #3 is merged, then `FRKit/HANDOFF.md` after the next pin bump). They cover SSH and restart timing, tools missing on the box, building tools and daemons (dynamic_lookup, IOKit prototypes), Substrate hooks, launchd `disable` versus `unload -w`, `drive.sh`, and sharing the box with other sessions. Below is only what is specific to BluetoothTV.
+
 ### Working with the box
-- Run commands with `sh tools/atv.sh 192.168.1.67 '<cmd>'`. In zsh, `A='sh tools/atv.sh ...'; $A cmd` does not word-split; use a function: `A() { sh tools/atv.sh 192.168.1.67 "$1"; }`.
-- After a reboot or an AppleTV.app restart, ssh fails with "Connection timed out during banner exchange" for a minute or more. Wait ~170 s after `reboot`, then retry every 30 s. The load average is ~40 right after boot.
-- The box has no `lsof`, `strings`, `ioreg` or compiler. Probe IOKit with a small cross-compiled tool (link `-framework IOKit`; the SDK has no IOKit headers, so declare the prototypes by hand, as `chip_boot.c` does).
+- `A() { sh tools/atv.sh 192.168.1.67 "$1"; }` is used below.
 - IR remote and ssh never depend on Bluetooth, so a broken btsink cannot lock you out.
-- UI driving and screenshots: `FRKit/tools/drive.sh 192.168.1.67 BluetoothTV <out.jpg|-> <commands>` (S11 debug channel). The app log is `/var/mobile/Library/Logs/BluetoothTV.log`.
+- UI driving and screenshots: `FRKit/tools/drive.sh 192.168.1.67 BluetoothTV <out.jpg|-> <commands>`; BluetoothTV's own debug commands are in S11. The app log is `/var/mobile/Library/Logs/BluetoothTV.log`.
 - Files on the box, all in `/var/mobile/bt/`: `btsink` and `btsink-service.sh`; `btsink.log` (rotated to `.1` above 2 MB); `bluetooth.json`, `nowplaying.json`, `btsink.cmd` (FIFO), `btsink.sock`; `btsink.conf`, `devices.tsv`, `btsink_*.tlv` (bonds); `firmware.hcd` (extracted at install).
 
 ### Testing recipes
@@ -117,17 +117,15 @@ Things learned the hard way. Read before touching the box or git.
 - **History was rewritten on 2026-12-21** to remove Apple's and Broadcom's files. Never merge or push anything based on the old history (backup: `~/Developer/BluetoothTV-backup-2026-12-21.bundle`): it would bring the blobs back.
 - **Never commit** BlueTool, BTServer, `*.hcd` or `out/` (other than `out/ui/`). They are git-ignored and stored in the private `mcMineyC/BluetoothTV-blobs` (`tools/blobs.sh pull|push|status`, clone in `.blobs/`). The build does not need them.
 - `bt.sh` stages auto-commit with `git add .`; that also sweeps in `app/build/` (tracked, always dirty). `BT_NOCOMMIT=1` skips the commit; `make -C app btsink` sets it.
-- **FRKit:** the app builds against the submodule `FRKit/` (pinned at `32f7033`), not `~/Developer/FRKit`. Other sessions work on FRKit (`~/Developer/FRKit`, `~/Developer/FRKit-upstream`); do not edit those. The FRKit session bumps the pin; after a bump, run `make -C app` and reinstall.
-- **Several Claude sessions share this Mac and the Apple TV.** Before you install, restart or reboot anything on the box, check with the other sessions (ListAgents / SendMessage). Answer their requests to borrow it, and do not touch it while they hold it.
+- **FRKit:** the app builds against the submodule `FRKit/` (pinned at `32f7033`). Other sessions work on FRKit in their own checkouts. The FRKit session bumps the pin; after a bump, run `make -C app` and reinstall. Sharing the box: FRKit's `HANDOFF.md`.
 
 ### Pitfalls already hit (do not repeat)
-- `launchctl unload -w` stores nothing on iOS 8 when the job is already unloaded. Use `launchctl disable|enable system/<label>`.
+- `launchctl unload -w` does not keep BTServer off (FRKit `HANDOFF.md`, launchd). Use `launchctl disable system/com.apple.BTServer`.
 - During chip boot, the Command Complete for `0xFC18` (baud change) arrives at the **old** rate; switch the host rate after it.
 - Without btsink's chip boot, HCI_Reset gets no answer after a cold boot: the chip needs the power cycle plus the firmware (S8). The early idea that "the chip already runs Apple's firmware" held only while BTServer had booted it.
 - In BTstack, `gap_inquiry_stop()` can emit INQUIRY_COMPLETE synchronously, so a handler can run re-entrantly; guard deferred work (`busy.started` in `device_ctl.c`). A failed connect is reported twice (A2DP, then HCI); the retry needs its own guard (`retry_pending`).
 - Removing a BTstack run-loop data source inside its own callback is safe.
 - bash 3.2 (macOS) mangles brace expansion inside `<( )` inside `$( )`; this silently disabled `bt.sh`'s undefined-symbol check once.
 - In `bt.sh` the Python variable is `$PY`, not `$PYTHON`.
-- `.s` files built with clang need `-isysroot "$SDK"`, or clang warns about the macOS sysroot.
 - A fixed drift ceiling fights an adaptive cushion: the ceiling must be relative to the cushion (S10).
 
