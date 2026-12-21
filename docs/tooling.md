@@ -80,6 +80,8 @@ For `bt.sh btsink` (all optional): `BTSINK_SECS` (run time, default 60; 600 with
 HCI_YES=1 BTSINK_UNTIL_REQUEST=1 BTSINK_HCIDUMP=1 bash bt.sh btsink
 ```
 
+`BTSINK_NOBOOT=1`: skip btsink's own chip power cycle + firmware load (`chip_boot.c`), for a chip that is already up. The firmware in `btsink/firmware/bcm4334_appletv3.hcd` is compiled into the binary by `btsink-build`; btsink links IOKit (device-tree address).
+
 New `btsink` variables: `BTSINK_WAV=<path on the box>` (also write the decoded PCM to a WAV file, first stream only), argument `0` = service mode (run until SIGINT/SIGTERM). The `btsink`, `btsink-start` stages forward `BTSINK_WAV`. `tone` stage: `TONE_SESSION=0` skips the AudioSession setup, `TONE_RATE` (default 44100).
 
 

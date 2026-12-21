@@ -70,10 +70,10 @@ BTServer (mobile, KeepAlive)  --XPC-->  BlueTool -R (mobile, mach service com.ap
 
 ## 5. Open questions (hardware and Apple's stack)
 
-- Which HCD / module vendor variant is on this unit? (Moot unless we ever load firmware ourselves.)
+- ~~Which HCD is on this unit?~~ Answered (S8): blob 26 (`out/hcd/blob_26_001aa411.hcd`), matched against a trace of `BlueTool -F boot`. btsink now loads it itself. The blob's file name in BlueTool's table is still unknown.
 - What does `bcm -s` configure (sleep/LPM), and does BTServer enable chip low-power mode?
 - Is wake really "open = assert"? Which fd/ioctl releases it early? (Only the open and close were seen.)
-- What does `/dev/btpoweroff` do and how (the `power` command was not traced)?
+- ~~What does `/dev/btpoweroff` do?~~ Answered (S8): holding it open keeps the chip powered off; closing it powers the chip on. No ioctl.
 - Does the ctl allow `sc_unit` != 0 concurrently?
 - Is `/etc/bluetool/<chip>.boot.script` honored as an override?
 - Feature bits (S0 doc, 4b) were decoded from memory of the Core spec and the supported-commands bitmap is not decoded. Check against the spec before relying on a bit.

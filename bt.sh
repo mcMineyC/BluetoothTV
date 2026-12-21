@@ -341,18 +341,23 @@ cmd_btsink_build() {
     # shellcheck disable=SC2086
     clang $CF -c "$VENDOR/$f" -o "$o" || rc=1
   done < "$HERE/btsink/sources.txt"
-  for f in btsink_main btstack_uart_ctl a2dp audio_out media_ctl device_ctl state_sock; do
+  for f in btsink_main btstack_uart_ctl a2dp audio_out media_ctl device_ctl state_sock chip_boot; do
     # shellcheck disable=SC2086
     clang $CF -c "$HERE/btsink/$f.c" -o "$obj/$f.o" || rc=1; objs="$objs $obj/$f.o"
   done
+  # firmware patch for the chip (chip_boot.c), compiled in so the daemon needs no file on the box
+  { echo "const unsigned char chip_hcd[] = {"; xxd -i < "$HERE/btsink/firmware/bcm4334_appletv3.hcd"; echo "};"
+    echo "const unsigned int chip_hcd_len = sizeof chip_hcd;"; } > "$obj/chip_hcd.c"
+  # shellcheck disable=SC2086
+  clang $CF -c "$obj/chip_hcd.c" -o "$obj/chip_hcd.o" || rc=1; objs="$objs $obj/chip_hcd.o"
   [ "$rc" = 0 ] || { say "compile errors above"; return 1; }
   # shellcheck disable=SC2086
-  clang -target armv7-apple-ios8.0 -isysroot "$SDK" $objs -o "$OUT/bin/btsink" -Wl,-w -Wl,-undefined,dynamic_lookup -framework AudioToolbox -framework CoreFoundation || return 1
+  clang -target armv7-apple-ios8.0 -isysroot "$SDK" $objs -o "$OUT/bin/btsink" -Wl,-w -Wl,-undefined,dynamic_lookup -framework AudioToolbox -framework CoreFoundation -framework IOKit || return 1
   # dynamic_lookup hides missing symbols until run time. Fail on any undefined symbol that the SDK's libSystem /
   # AudioToolbox / CoreFoundation stubs do not export (mem*/str* are libSystem but missing from the patched stubs).
   local undef
   undef="$(comm -23 <(nm -u "$OUT/bin/btsink" | awk '{print $NF}' | sort -u) \
-    <(cat "$SDK"/usr/lib/libSystem.tbd "$SDK"/usr/lib/system/*.tbd "$SDK"/System/Library/Frameworks/AudioToolbox.framework/*.tbd "$SDK"/System/Library/Frameworks/CoreFoundation.framework/*.tbd 2>/dev/null \
+    <(cat "$SDK"/usr/lib/libSystem.tbd "$SDK"/usr/lib/system/*.tbd "$SDK"/System/Library/Frameworks/AudioToolbox.framework/*.tbd "$SDK"/System/Library/Frameworks/CoreFoundation.framework/*.tbd "$SDK"/System/Library/Frameworks/IOKit.framework/*.tbd 2>/dev/null \
       | tr ',[] ' '\n' | grep '^_' | sort -u) | grep -vE '^(_mem(cmp|cpy|move|set)|_str(n?cmp|r?chr|cspn)|dyld_stub_binder)$' || true)"
   [ -z "$undef" ] || { say "undefined symbols (missing source in sources.txt?):"; echo "$undef"; return 1; }
   ldid -S "$OUT/bin/btsink" || return 1

@@ -42,6 +42,7 @@
 #include "a2dp.h"
 #include "media_ctl.h"
 #include "state_sock.h"
+#include "chip_boot.h"
 #include "btstack_util.h"
 #include "device_ctl.h"
 
@@ -72,8 +73,8 @@ static hci_transport_config_uart_t transport_config = {
 
 static void quit_handler(btstack_timer_source_t * ts);
 
-// Bring-up watchdog (S8): an unbooted chip after a cold boot never answers HCI_Reset and BTstack waits forever.
-// Exit instead, so launchd restarts us and btsink-service.sh runs BlueTool first.
+// Bring-up watchdog (S8): if HCI does not come up after chip_boot(), BTstack would wait forever.
+// Exit instead, so launchd restarts us and the chip is booted again.
 static btstack_timer_source_t bringup_timer;
 static int hci_up;
 static void bringup_handler(btstack_timer_source_t * ts)
@@ -102,7 +103,6 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t * pack
             gap_local_bd_addr(addr);
             printf("BTstack up and running on %s\n", bd_addr_to_str(addr));
             hci_up = 1;
-            close(open("/tmp/btsink-chip-ok", O_WRONLY | O_CREAT, 0644));   // read by btsink-service.sh
             printf("[gap] name=\"%s\" cod=0x%06x\n", device_ctl_local_name(), COD_AUDIO_SINK);
             device_ctl_working();
             if (pair_requested) {
@@ -224,6 +224,13 @@ int main(int argc, const char * argv[])
     btstack_memory_init();
     btstack_run_loop_init(btstack_run_loop_posix_get_instance());
     if ((e = getenv("BTSINK_HCIDUMP")) && *e == '1') hci_dump_init(hci_dump_posix_stdout_get_instance());
+
+    // Power-cycle the chip and load its firmware patch (was "BlueTool -F boot"). BTSINK_NOBOOT=1 skips it,
+    // for a chip that is already up.
+    if (!((e = getenv("BTSINK_NOBOOT")) && *e == '1') && chip_boot() != 0) {
+        printf("chip boot failed, exiting\n");
+        return 4;
+    }
 
     hci_init(hci_transport_h4_instance_for_uart(btstack_uart_ctl_instance()), &transport_config);
     l2cap_init();
