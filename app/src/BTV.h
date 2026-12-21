@@ -15,6 +15,12 @@
 
 extern NSString *const BTVStateChangedNotification;
 
+// AppleTV.app's screensaver manager (class dump: out/appletv/AppleTV.objc.txt)
+@interface NSObject (BTVScreenSaver)
+- (void)_dismissScreenSaver:(id)arg;    // does nothing when no saver is up
+- (void)showScreenSaver;
+@end
+
 // ---- daemon bridge ------------------------------------------------------------
 @interface BTVBridge : NSObject
 + (BTVBridge *)shared;

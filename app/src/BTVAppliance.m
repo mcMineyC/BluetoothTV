@@ -67,6 +67,10 @@ static void BTVInit(void) {
             SEL sel = sel_registerName("_bluetoothSettingSelected");
             if ([s respondsToSelector:sel]) ((void (*)(id, SEL))objc_msgSend)(s, sel);
         }];
+        // start the screensaver, to test that prompts and Now Playing dismiss it
+        [FRKDebug registerCommand:@"saver" handler:^(NSArray *args) {
+            [[BRC(ATVScreenSaverManager) singleton] showScreenSaver];
+        }];
         [FRKDebug registerCommand:@"send" handler:^(NSArray *args) {
             [[BTVBridge shared] send:[args componentsJoinedByString:@" "]];
         }];

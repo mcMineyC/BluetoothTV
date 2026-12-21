@@ -5,7 +5,7 @@
 | S5a signalling: SDP record, AVDTP discover/capabilities/set-config/open, SBC 44.1 kHz joint stereo 16x8 loudness bitpool 2..53, media channel | DEVICE-OK | `out/recon/40-btsink.txt` |
 | S5a media: `STREAM STARTED`, 965-byte packets arrive | DEVICE-OK | `out/recon/40-btsink.txt` (315 packets), run 6 (3783 packets) |
 | S5b SBC decode to PCM | DEVICE-OK | run 6: PCM frames = 1024 x packets, peaks up to 6946/32767 on music; the user heard it through S7b |
-| S5b WAV dump (`BTSINK_WAV`) | CODE | not yet pulled and compared against the source track |
+| S5b WAV dump (`BTSINK_WAV`) | DEVICE-OK | 2026-12-21: 440 Hz left / 1 kHz right from the Mac: channels correct, no gaps in 15 s, SNR 66 dB |
 
 ## How it works (`btsink/a2dp.c`)
 

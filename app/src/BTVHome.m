@@ -105,7 +105,7 @@
     BOOL scanning = BTVBool(bt, @"scanning");
     BOOL paused = scanning && BTVBool(bt, @"scan_paused");   // btsink pauses the search while audio plays
     [items addObject:[FRKListItem header:@"Other Devices" value:paused ? @"Paused" : scanning ? @"Searching…" : nil]];
-    if (paused) [items addObject:[FRKListItem note:@"Paused while audio plays, to avoid dropouts."]];
+    if (paused) [items addObject:[FRKListItem note:@"Paused while audio plays"]];
     NSArray *found = BTVArray(bt, @"found");
     if (!found.count && !paused) [items addObject:[FRKListItem note:scanning ? @"Looking for devices nearby…" : @"No devices found"]];
     for (NSDictionary *d in found) {
@@ -156,7 +156,8 @@
     __weak BTVDeviceMenu *weak = self;
     BOOL busy = [BTVStr(BTVDictFor(b.bt, @"busy"), @"address") isEqualToString:addr];
     NSMutableArray *items = [NSMutableArray array];
-    if (busy) [items addObject:[FRKListItem note:@"Connecting…"]];
+    // same key as Connect/Disconnect and selectable, so the focus stays here instead of moving to Forget
+    if (busy) [items addObject:[FRKListItem key:@"conn" title:@"Connecting…" value:nil action:nil]];
     else if (BTVBool(d, @"connected"))
         [items addObject:[FRKListItem key:@"conn" title:@"Disconnect" value:nil action:^{ [b send:[@"disconnect " stringByAppendingString:addr]]; }]];
     else

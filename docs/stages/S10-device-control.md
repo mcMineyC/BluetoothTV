@@ -10,9 +10,9 @@ Goal: everything the UI (S11) needs to manage Bluetooth, inside the daemon, behi
 | Scan on demand with a lease | DEVICE-OK | `scan start` every 8 s from the UI; stops 25 s after the last renewal, so a crashed UI cannot leave it on |
 | Names of found and bonded devices | DEVICE-OK | inquiry EIR + remote name requests; `devices.tsv` |
 | `connect <addr>` (we open A2DP + AVRCP to a bonded source) | DEVICE-OK | 4 tries to the Mac: 2 first tries failed 0x08, retries worked; one automatic retry added |
-| `disconnect`, `forget` | DEVICE-OK (disconnect) / CODE (forget) | |
+| `disconnect`, `forget` | DEVICE-OK | forget drops the link and deletes the key; the peer has to forget the TV too before it can pair again |
 | `pair <addr>` (dedicated bonding, then A2DP) | CODE | needs a phone in pairing mode |
-| Pairing approval on the TV | CODE + UI screenshots | needs a phone: see below |
+| Pairing approval on the TV | reject DEVICE-OK, accept not completed yet | with the Mac, 2026-12-21: same code on both sides, reject fails the pairing (0x05). Accept: the TV's User Confirmation Reply goes out and the chip accepts it (HCI dump), but the Mac never confirmed: macOS wants a click in its own dialog within about 30 s. `pairing auto` pairing completes and bonds |
 
 ## Socket `/var/mobile/bt/btsink.sock` (what the app uses)
 

@@ -2,6 +2,8 @@
 //   clang -fobjc-arc -framework Foundation -framework IOBluetooth -framework CoreAudio tools/macsrc.m -o out/bin/macsrc
 //   macsrc connect <aa-bb-cc-dd-ee-ff>     open the ACL (macOS then brings up A2DP/AVRCP itself)
 //   macsrc disconnect <addr>
+//   macsrc pair <addr>                    pair like a phone would: prints the code, accepts it on the Mac side
+//   macsrc forget <addr>                  delete the Mac's pairing with that device (needed before a new pair)
 //   macsrc outputs                         list output devices, * = default
 //   macsrc route <name substring>          make that device the default output (and system output)
 #import <CoreAudio/CoreAudio.h>
@@ -48,10 +50,24 @@ static int outputs(const char * want)
     return 0;
 }
 
+@interface Pairer : NSObject <IOBluetoothDevicePairDelegate>
+@property BOOL done;
+@property IOReturn result;
+@end
+@implementation Pairer
+- (void)devicePairingUserConfirmationRequest:(id)p numericValue:(BluetoothNumericValue)v {
+    printf("confirm code %06u: yes\n", (unsigned) v); fflush(stdout);
+    [p replyUserConfirmation:YES];
+}
+- (void)devicePairingUserPasskeyNotification:(id)p passkey:(BluetoothPasskey)k { printf("passkey %06u\n", (unsigned) k); fflush(stdout); }
+- (void)devicePairingPINCodeRequest:(id)p { printf("PIN requested\n"); [(IOBluetoothDevicePair *) p stop]; self.result = kIOReturnUnsupported; self.done = YES; }
+- (void)devicePairingFinished:(id)p error:(IOReturn)e { self.result = e; self.done = YES; }
+@end
+
 int main(int argc, char ** argv)
 {
     @autoreleasepool {
-        if (argc < 2) { fprintf(stderr, "usage: macsrc connect|disconnect <addr> | outputs | route <name>\n"); return 2; }
+        if (argc < 2) { fprintf(stderr, "usage: macsrc connect|disconnect|pair|forget <addr> | outputs | route <name>\n"); return 2; }
         NSString * cmd = @(argv[1]);
         if ([cmd isEqual:@"outputs"]) return outputs(NULL);
         if ([cmd isEqual:@"route"] && argc > 2) return outputs(argv[2]);
@@ -61,6 +77,26 @@ int main(int argc, char ** argv)
         if ([cmd isEqual:@"connect"]) {
             IOReturn r = [d openConnection];
             printf("openConnection %s: 0x%x, connected=%d\n", argv[2], r, d.isConnected);
+            return r ? 1 : 0;
+        }
+        if ([cmd isEqual:@"forget"]) {
+            SEL rm = NSSelectorFromString(@"remove");   // private; what the system's own Forget uses
+            if (![d respondsToSelector:rm]) { printf("cannot forget: no -remove\n"); return 1; }
+            ((void (*)(id, SEL)) [d methodForSelector:rm])(d, rm);
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
+            printf("forgotten, paired=%d\n", d.isPaired);
+            return 0;
+        }
+        if ([cmd isEqual:@"pair"]) {
+            Pairer * del = [Pairer new];
+            IOBluetoothDevicePair * p = [IOBluetoothDevicePair pairWithDevice:d];
+            p.delegate = del;
+            IOReturn r = [p start];
+            NSDate * end = [NSDate dateWithTimeIntervalSinceNow:45];
+            while (!r && !del.done && end.timeIntervalSinceNow > 0)
+                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+            if (!r) r = del.done ? del.result : kIOReturnTimeout;
+            printf("pair: 0x%x, paired=%d connected=%d\n", r, d.isPaired, d.isConnected);
             return r ? 1 : 0;
         }
         if ([cmd isEqual:@"disconnect"]) {

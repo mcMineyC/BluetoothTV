@@ -50,6 +50,14 @@ btsink must be running (`bash bt.sh btsink-start`); without it the screen says s
 Flag `/var/mobile/Library/Caches/bluetoothtvdebug` (on for this box). `FRKit/tools/drive.sh 192.168.1.67 BluetoothTV out.jpg <commands>`:
 `home`, `np`, `prompt compare|confirm|passkey|pin` (demo data, does not touch the daemon), `hooktest` (runs the hooked Settings method), `send <daemon command>`, plus FRKit's `key N`, `snap`, `stack`.
 
+## End-to-end test, 2026-12-21 (Mac as the source, UI driven over the debug channel)
+
+- Passed: connect from the TV and from the Mac, disconnect, forget, rename (daemon command), discoverable, power off/on (off refuses connections), scan and its pause while playing, Settings hook, dialogs, Now Playing opening on play and closing on disconnect, "Manually", play/pause/toggle (checked in QuickTime), volume both ways, daemon killed during playback (back with the UI reconnected in 4 s; the source has to connect again).
+- Audio: 50 s with the app closed, 2186 packets, 0 underruns, longest gap 70 ms. With the app being driven, most streams had one underrun and one stream had two; the cushion then grew to 200-250 ms.
+- Fixed: Now Playing and the pairing prompt opened behind a running screensaver (`_updateActivity:` only restarts the idle timer; `_dismissScreenSaver:` closes the saver). After Connect, the focus jumped to "Forget This Device". The "Paused while audio plays" note was cut off.
+- Not proven: next/previous are sent and accepted, but the test source had one track.
+- Tools: `macsrc pair|forget <addr>`, debug command `saver` (starts the screensaver).
+
 ## Not tested yet (needs a phone)
 
 1. Pair an iPhone and an Android phone from the phone's Bluetooth menu: the prompt must appear with the same code as the phone; Pair → bonded → audio. Don't Pair and the 28 s timeout → rejected.
