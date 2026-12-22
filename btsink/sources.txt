@@ -11,6 +11,7 @@ src/btstack_util.c
 src/hci.c
 src/hci_cmd.c
 src/hci_dump.c
+src/hci_event.c
 src/hci_transport_h4.c
 src/l2cap.c
 src/l2cap_signaling.c
@@ -52,6 +53,13 @@ platform/posix/wav_util.c
 src/classic/avrcp.c
 src/classic/avrcp_controller.c
 src/classic/avrcp_target.c
+# S6: cover art. goep_client.c references RFCOMM (its other bearer), so rfcomm.c must link; it is never initialised
+src/classic/avrcp_cover_art_client.c
+src/classic/goep_client.c
+src/classic/obex_message_builder.c
+src/classic/obex_parser.c
+src/classic/obex_srm_client.c
+src/classic/rfcomm.c
 # btstack_sbc_bluedroid.c holds encoder + decoder, so the encoder must link too
 3rd-party/bluedroid/encoder/srce/sbc_analysis.c
 3rd-party/bluedroid/encoder/srce/sbc_dct_coeffs.c

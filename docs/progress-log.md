@@ -52,6 +52,7 @@ Moved here from the old `A2DP_SINK_PROGRESS.md` on 2026-12-21. Newest entries at
 - Firmware auto-detect: BlueTool keys its table by `IODeviceTree:/product` `product-id` (this unit `7169b72c…` = Monopoly entry) plus the Wi-Fi driver's `vendor-id`. btsink now links all 55 blobs and chooses by the Wi-Fi driver's `module-instance` + `vendor-id` against each blob's own description. Tested warm and with a cold reboot.
 - S8 done: launchd job + `launchctl disable system/com.apple.BTServer` (`unload -w` stores nothing on iOS 8 when the job is already unloaded). Cold boot needs `BlueTool -F boot`: found by the new 20 s HCI watchdog on the first reboot, then run on the first start of every boot. Two reboots OK; uninstall/reinstall round trip OK.
 - Apple/Broadcom files removed from the repo and its history (all commit hashes changed), moved to the private `BluetoothTV-blobs` (`tools/blobs.sh`). btsink no longer links the firmware: `btsink extract-fw` takes it from the box's BlueTool at install.
+- **Artwork (S6)** with the user's Android phone: `cover_art.c` fetches cover art over BIP; shown on the Now Playing screen. The phone offers 200x200 only. Two BTstack quirks worked around in `media_ctl.c` (S6 doc).
 
 
 Back to the index: [`HANDOFF.md`](../HANDOFF.md).

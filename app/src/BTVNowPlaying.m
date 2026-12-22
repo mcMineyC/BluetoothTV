@@ -182,7 +182,7 @@ static NSString *Clock(double ms) {
         _remaining.text = [@"-" stringByAppendingString:Clock(length - pos)];
     }
 
-    // artwork: S6 will write a path into "artwork" once cover art (BIP) is implemented
+    // artwork: btsink writes the image path (cover art, S6); every image has a new path
     NSString *art = BTVStr(np, @"artwork");
     double stamp = BTVNum(np, @"updated_at");
     if (art.length && (![art isEqualToString:_artPath] || (stamp != _artStamp && [art isEqualToString:_artPath] && _artImage.hidden))) {

@@ -9,8 +9,7 @@
  * The app uses <dir>/btsink.sock instead: state pushed on change, commands back (state_sock.h).
  * Example:  echo toggle > /var/mobile/bt/btsink.cmd ;  cat /var/mobile/bt/nowplaying.json
  *
- * Cover art (AVRCP 1.6 BIP over OBEX/L2CAP ERTM) is not implemented yet: needs goep_client + avrcp_cover_art_client
- * and ENABLE_L2CAP_ENHANCED_RETRANSMISSION_MODE / ENABLE_GOEP_L2CAP / ENABLE_AVRCP_COVER_ART. See HANDOFF section 9.
+ * Cover art comes over a second connection (cover_art.c); this file passes it the image handle of each track.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -35,6 +34,7 @@
 #include "classic/sdp_util.h"
 
 #include "audio_out.h"
+#include "cover_art.h"
 #include "media_ctl.h"
 #include "device_ctl.h"
 #include "state_sock.h"
@@ -47,7 +47,9 @@ static uint16_t avrcp_cid;
 static bd_addr_t peer_addr;
 static int peer_known;
 static uint32_t supported_events;
-static btstack_timer_source_t connect_timer, poll_timer;
+static btstack_timer_source_t connect_timer, poll_timer, info_timer, info_done_timer;
+static int info_with_art;           // the last metadata request asked for the cover art handle
+static char art_handle[8];          // from its answer, "" if there was none
 
 static char state_path[256], cmd_path[256];
 static btstack_data_source_t cmd_ds;
@@ -102,7 +104,10 @@ static void write_state(void)
     fprintf(f, "  \"track\": %d,\n  \"total_tracks\": %d,\n", np.track, np.total_tracks);
     fprintf(f, "  \"length_ms\": %u,\n  \"position_ms\": %u,\n  \"position_at\": %.3f,\n", (unsigned) np.length_ms,
             (unsigned) np.position_ms, np.position_at);
-    fprintf(f, "  \"volume\": %d,\n  \"artwork\": null,\n  \"updated_at\": %.3f\n}\n", np.volume, now_s());
+    fprintf(f, "  \"volume\": %d,\n", np.volume);
+    if (cover_art_path()) json_str(f, "artwork", cover_art_path(), 1);
+    else fprintf(f, "  \"artwork\": null,\n");
+    fprintf(f, "  \"updated_at\": %.3f\n}\n", now_s());
     fclose(f);
     rename(tmp, state_path);
     state_sock_publish_file("nowplaying", state_path);
@@ -142,8 +147,44 @@ static void copy_value(char * dst, size_t cap, const uint8_t * v, uint16_t len)
 static void request_info(void)
 {
     static avrcp_media_attribute_id_t ids[] = { AVRCP_MEDIA_ATTR_TITLE, AVRCP_MEDIA_ATTR_ARTIST, AVRCP_MEDIA_ATTR_ALBUM,
-        AVRCP_MEDIA_ATTR_TRACK, AVRCP_MEDIA_ATTR_TOTAL_NUM_ITEMS, AVRCP_MEDIA_ATTR_GENRE, AVRCP_MEDIA_ATTR_SONG_LENGTH_MS };
-    if (avrcp_cid) avrcp_controller_get_element_attributes(avrcp_cid, sizeof ids / sizeof ids[0], ids);
+        AVRCP_MEDIA_ATTR_TRACK, AVRCP_MEDIA_ATTR_TOTAL_NUM_ITEMS, AVRCP_MEDIA_ATTR_GENRE, AVRCP_MEDIA_ATTR_SONG_LENGTH_MS,
+        AVRCP_MEDIA_ATTR_DEFAULT_COVER_ART };   // last: only asked for while the cover art connection is up
+    btstack_run_loop_remove_timer(&info_timer);
+    btstack_run_loop_remove_timer(&info_done_timer);    // a pending one would report the cleared fields of the old track
+    if (!avrcp_cid) return;
+    int with_art = cover_art_connected();
+    uint8_t st = avrcp_controller_get_element_attributes(avrcp_cid, sizeof ids / sizeof ids[0] - (with_art ? 0 : 1), ids);
+    if (st == ERROR_CODE_COMMAND_DISALLOWED) {  // BTstack runs one AVRCP command at a time (often our position poll)
+        btstack_run_loop_set_timer(&info_timer, 100);
+        btstack_run_loop_add_timer(&info_timer);
+        return;
+    }
+    info_with_art = with_art;
+    art_handle[0] = 0;
+}
+
+static void info_retry_handler(btstack_timer_source_t * ts)
+{
+    (void) ts;
+    request_info();
+}
+
+// All attributes of one answer are in. BTstack never emits NOW_PLAYING_INFO_DONE for an unfragmented answer (it counts
+// the attribute-count byte in list_size but not in list_offset), so this runs 200 ms after the last attribute.
+static void info_done_handler(btstack_timer_source_t * ts)
+{
+    (void) ts;
+    printf("[avrcp] now playing: \"%s\" by \"%s\" from \"%s\" (%u ms) art \"%s\"\n", np.title, np.artist, np.album,
+           (unsigned) np.length_ms, art_handle);
+    if (info_with_art) cover_art_set_handle(art_handle);
+    write_state();
+}
+
+static void info_attribute_received(void)
+{
+    btstack_run_loop_remove_timer(&info_done_timer);
+    btstack_run_loop_set_timer(&info_done_timer, 200);
+    btstack_run_loop_add_timer(&info_done_timer);
 }
 
 // ---- position polling: GetPlayStatus every 1 s while playing (works even if the peer lacks POS_CHANGED) ----
@@ -259,6 +300,7 @@ static void avrcp_handler(uint8_t packet_type, uint16_t channel, uint8_t * packe
         bd_addr_t a;
         avrcp_subevent_connection_established_get_bd_addr(packet, a);
         printf("[avrcp] connected %s cid 0x%02x\n", bd_addr_to_str(a), avrcp_cid);
+        bd_addr_copy(peer_addr, a);
         np.connected = 1;
         strncpy(np.device, bd_addr_to_str(a), sizeof np.device - 1);
         clear_track();
@@ -274,6 +316,9 @@ static void avrcp_handler(uint8_t packet_type, uint16_t channel, uint8_t * packe
         np.connected = 0;
         strcpy(np.status, "unknown");
         clear_track();
+        btstack_run_loop_remove_timer(&info_timer);
+        btstack_run_loop_remove_timer(&info_done_timer);
+        cover_art_avrcp_released();
         write_state();
         break;
     default:
@@ -288,6 +333,8 @@ static void controller_handler(uint8_t packet_type, uint16_t channel, uint8_t * 
     if (packet_type != HCI_EVENT_PACKET || hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META) return;
     if (!avrcp_cid) return;
     int changed = 1;
+    if (packet[2] >= AVRCP_SUBEVENT_NOW_PLAYING_TRACK_INFO && packet[2] <= AVRCP_SUBEVENT_NOW_PLAYING_COVER_ART_INFO)
+        info_attribute_received();
     switch (packet[2]) {
     case AVRCP_SUBEVENT_GET_CAPABILITY_EVENT_ID:
         supported_events |= 1u << avrcp_subevent_get_capability_event_id_get_event_id(packet);
@@ -305,6 +352,7 @@ static void controller_handler(uint8_t packet_type, uint16_t channel, uint8_t * 
             avrcp_controller_enable_notification(avrcp_cid, AVRCP_NOTIFICATION_EVENT_PLAYBACK_POS_CHANGED);
         request_info();
         avrcp_controller_get_play_status(avrcp_cid);
+        cover_art_connect(peer_addr);
         changed = 0;
         break;
     case AVRCP_SUBEVENT_NOTIFICATION_PLAYBACK_STATUS_CHANGED:
@@ -322,6 +370,7 @@ static void controller_handler(uint8_t packet_type, uint16_t channel, uint8_t * 
         clear_track();
         request_info();
         avrcp_controller_get_play_status(avrcp_cid);
+        cover_art_connect(peer_addr);       // no-op while connected
         break;
     case AVRCP_SUBEVENT_PLAY_STATUS:
         np.length_ms = avrcp_subevent_play_status_get_song_length(packet);
@@ -361,8 +410,10 @@ static void controller_handler(uint8_t packet_type, uint16_t channel, uint8_t * 
         np.length_ms = avrcp_subevent_now_playing_song_length_ms_info_get_song_length(packet);
         changed = 0;
         break;
-    case AVRCP_SUBEVENT_NOW_PLAYING_INFO_DONE:
-        printf("[avrcp] now playing: \"%s\" by \"%s\" from \"%s\" (%u ms)\n", np.title, np.artist, np.album, (unsigned) np.length_ms);
+    case AVRCP_SUBEVENT_NOW_PLAYING_COVER_ART_INFO:
+        copy_value(art_handle, sizeof art_handle, avrcp_subevent_now_playing_cover_art_info_get_value(packet),
+                   avrcp_subevent_now_playing_cover_art_info_get_value_len(packet));
+        changed = 0;
         break;
     default:
         changed = 0;
@@ -420,10 +471,14 @@ void media_ctl_setup(const char * dir)
     avrcp_register_packet_handler(&avrcp_handler);
     avrcp_controller_register_packet_handler(&controller_handler);
     avrcp_target_register_packet_handler(&target_handler);
+    cover_art_setup(dir, &request_info, &write_state);
 
     memset(sdp_controller_record, 0, sizeof sdp_controller_record);
     avrcp_controller_create_sdp_record(sdp_controller_record, sdp_create_service_record_handle(),
-                                       1 << AVRCP_CONTROLLER_SUPPORTED_FEATURE_CATEGORY_PLAYER_OR_RECORDER, NULL, NULL);
+                                       1 << AVRCP_CONTROLLER_SUPPORTED_FEATURE_CATEGORY_PLAYER_OR_RECORDER |
+                                       1 << AVRCP_CONTROLLER_SUPPORTED_FEATURE_COVER_ART_GET_IMAGE_PROPERTIES |
+                                       1 << AVRCP_CONTROLLER_SUPPORTED_FEATURE_COVER_ART_GET_IMAGE |
+                                       1 << AVRCP_CONTROLLER_SUPPORTED_FEATURE_COVER_ART_GET_LINKED_THUMBNAIL, NULL, NULL);
     sdp_register_service(sdp_controller_record);
     memset(sdp_target_record, 0, sizeof sdp_target_record);
     avrcp_target_create_sdp_record(sdp_target_record, sdp_create_service_record_handle(),
@@ -433,6 +488,8 @@ void media_ctl_setup(const char * dir)
     hci_cb.callback = &hci_handler;
     hci_add_event_handler(&hci_cb);
 
+    btstack_run_loop_set_timer_handler(&info_timer, &info_retry_handler);
+    btstack_run_loop_set_timer_handler(&info_done_timer, &info_done_handler);
     btstack_run_loop_set_timer_handler(&poll_timer, &poll_handler);
     btstack_run_loop_set_timer(&poll_timer, 1000);
     btstack_run_loop_add_timer(&poll_timer);
@@ -447,6 +504,7 @@ void media_ctl_setup(const char * dir)
 void media_ctl_shutdown(void)
 {
     np.connected = 0;
+    cover_art_shutdown();
     write_state();
     if (cmd_fd >= 0) { btstack_run_loop_remove_data_source(&cmd_ds); close(cmd_fd); cmd_fd = -1; }
     if (cmd_keep_fd >= 0) { close(cmd_keep_fd); cmd_keep_fd = -1; }

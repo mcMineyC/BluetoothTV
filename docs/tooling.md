@@ -7,7 +7,7 @@ tools/analyze_bluetool.py offline Mach-O analysis: HCD chain scan, string dumps,
 tools/probe_ctl.c         connect-only probe of the ctl (superseded by hci_probe, kept as a record)
 tools/hci_probe.c         the bring-up recipe + 6 read-only HCI commands + H4 parser/decoders
 tools/trace.c             DYLD_INSERT_LIBRARIES syscall tracer (open/socket/connect/ioctl/sockopt/read/write...)
-btsink/                   our BTstack-based sink daemon (`docs/stages/`): btsink_main.c, a2dp.c/.h, media_ctl.c (S6), device_ctl.c (S10), btstack_uart_ctl.c/.h,
+btsink/                   our BTstack-based sink daemon (`docs/stages/`): btsink_main.c, a2dp.c/.h, media_ctl.c + cover_art.c (S6), device_ctl.c (S10), btstack_uart_ctl.c/.h,
                           btstack_config.h, ios_compat.h, sources.txt (BTstack file list)
 vendor/btstack/           BTstack, pinned (git .git dir removed so this repo can track it). Personal/non-commercial license.
 FRKit/                    git submodule (https://github.com/mcMineyC/FRKit): the UI toolkit app/ is built with
