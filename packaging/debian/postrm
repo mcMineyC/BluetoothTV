@@ -1,0 +1,18 @@
+#!/bin/sh
+# remove: Apple's Bluetooth stack back; paired devices and settings stay in /var/mobile/bt.
+# purge: those go too.
+B=/var/mobile/bt
+case "$1" in
+remove)
+  launchctl enable system/com.apple.BTServer
+  launchctl load /System/Library/LaunchDaemons/com.apple.BTServer.plist 2>/dev/null
+  rm -f /var/mobile/Library/Caches/AppleTV/MainMenu/com.apple.frontrow.appliance.bluetoothtv@*.png
+  killall AppleTV 2>/dev/null
+  ;;
+purge)
+  rm -f $B/btsink_*.tlv $B/btsink.conf $B/devices.tsv $B/firmware.hcd $B/btsink.log $B/btsink.log.1 \
+        $B/bluetooth.json $B/nowplaying.json $B/btsink.cmd $B/btsink.sock $B/artwork-*.jpg
+  rmdir $B 2>/dev/null
+  ;;
+esac
+exit 0
