@@ -84,7 +84,7 @@
     NSString *npValue = connected ? [b nameForAddress:BTVStr(np, @"device")] : @"Not Connected";
     [items addObject:[[FRKListItem key:@"np" title:@"Now Playing" value:npValue action:^{
         if (!BTVBool([BTVBridge shared].np, @"connected")) { [weak frkToast:@"No Bluetooth device is connected."]; return; }
-        [BTVPresenter showNowPlayingFrom:[weak stack]];
+        [BTVPresenter showNowPlaying];
     }] withChevron]];
     [items addObject:autoNP];
     if (!power) return items;
