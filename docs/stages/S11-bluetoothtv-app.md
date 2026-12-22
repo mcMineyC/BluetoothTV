@@ -35,7 +35,8 @@ btsink must be running (`bash bt.sh btsink-start`); without it the screen says s
 - `BTVPresenter` starts from the bundle constructor, so it runs whenever AppleTV.app runs, not only while the app is open:
   - **pairing prompt** pushed on top of anything while `bluetooth.json` has `pairing`, popped when it is gone. It wakes the screensaver (`ATVScreenSaverManager _updateActivity:`).
   - **Now Playing opens** when a connected source changes to `playing`, if "Show Now Playing" is Automatically (default). It does not open over a controller whose class name contains Player/Video/Movie [inference: covers FRKPlayer and the stock players].
-  - **Now Playing closes** when `connected` goes false.
+  - **Now Playing closes** when `connected` goes false, or moves on to another app's source that is playing.
+  - The screen is FRKit's `FRKNowPlaying`. `BTVNowPlaying.m` publishes the connected device to FRKit's `FRKMediaCenter` as `bluetoothtv.music`, so JellyfinTV and SendspinTV can show and control it too, and hold Select > Sources lists them all. With "Play Several Sources at Once" off, starting another source sends `pause` to the phone. See `FRKit/docs/components/MediaCenter.md`.
   - Menu on Now Playing suppresses the automatic opening until the track title changes, the source reconnects, or playback was not playing for 10 s. The Mac flaps between playing and stopped (S6); without the 10 s rule it would keep reopening.
   - toasts for pairing/connection results.
 - `BTVHome`, `BTVDeviceMenu`: `BTVListScreen` = FRKit's `FRKListScreen` (the stock Settings layout: icon tile on the left, title over the list) with the Bluetooth logo, reloaded on every state change. `FRKList` = sectioned rows with the stock focus (dark fill, white outline, glow) and `>` on rows that open a screen. Metrics were measured from a screenshot of the stock General screen (`out/ui/stock-settings-general.jpg`).
