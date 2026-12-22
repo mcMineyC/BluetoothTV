@@ -39,7 +39,7 @@ btsink must be running (`bash bt.sh btsink-start`); without it the screen says s
   - FRKit opens it when the device starts to play, if "Show Now Playing" is Automatically (default), and closes it (or moves on to another source that plays) when `connected` goes false.
   - It does not open while any FRKit app is open, this one included, or over a video. `BTVHome` shows the track under the Bluetooth tile instead.
   - A pause shorter than 10 s does not reopen it, unless the track changed: the Mac flaps between playing and stopped (S6).
-  - With "Play Several Sources at Once" off (hold Select > Sources), starting another source sends `pause` to the phone.
+  - With "Play Several Sources at Once" off (hold Play/Pause > Sources), starting another source sends `pause` to the phone.
 - `BTVHome`, `BTVDeviceMenu`: `BTVListScreen` = FRKit's `FRKListScreen` (the stock Settings layout: icon tile on the left, title over the list) with the Bluetooth logo, reloaded on every state change. `FRKList` = sectioned rows with the stock focus (dark fill, white outline, glow) and `>` on rows that open a screen. Metrics were measured from a screenshot of the stock General screen (`out/ui/stock-settings-general.jpg`).
 - FRKit's own screens (keyboard for the name, confirm dialogs) use the theme (`FRKTheme useSettingsLook`): black, white text, dark-grey accent.
 

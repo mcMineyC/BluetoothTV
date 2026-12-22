@@ -1,7 +1,7 @@
 // BTVNowPlaying: publishes the Bluetooth source (AVRCP metadata pushed by btsink) to FRKit's system-wide now playing
 // (FRKMediaCenter), so every FRKit app on the box can show and control it, and FRKit's Now Playing screen for it.
 // Remote: Play/Pause or Select = play/pause, Left/Right = previous/next, Up/Down = volume (AVRCP absolute volume, the
-// phone's slider follows), Select held = options and the other sources, Menu = close.
+// phone's slider follows), Play/Pause held = options and the other sources, Menu = close.
 // Sources without metadata (a Mac sends none, S6) show "Bluetooth Audio" and the device name.
 
 #import "BTV.h"
