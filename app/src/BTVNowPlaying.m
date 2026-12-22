@@ -90,6 +90,10 @@ void BTVMediaStart(void) {
     gSource = [[FRKMediaSource alloc] initWithKind:@"music"];
     gSource.frkStatus = ^FRKMediaStatus *{ return MediaStatus(); };
     gSource.frkCommand = ^(FRKMediaCommand command, double value) { MediaCommand(command, value); };
+    // FRKit opens Now Playing when the device starts playing, unless an app is open, and closes it on disconnect. A
+    // pause shorter than the default 10 s doesn't count: the Mac flaps between playing and stopped (S6).
+    gSource.frkOpensNowPlaying = YES;
+    gSource.frkShouldOpen = ^BOOL{ return [BTVPrefs() boolForKey:@"autoNowPlaying"]; };
     void (^changed)(NSNotification *) = ^(NSNotification *n) {
         NSDictionary *np = [BTVBridge shared].np;
         if (!BTVBool(np, @"connected")) { gHasPlayed = NO; gStatus = nil; }
@@ -114,11 +118,6 @@ NSString *BTVMediaIdentifier(void) { return gSource.identifier; }
         };
     }
     return self;
-}
-
-- (BOOL)frkKey:(FRKKey)key repeat:(BOOL)isRepeat {
-    if (key == FRKKeyMenu && [self.frkSource isEqualToString:BTVMediaIdentifier()]) [BTVPresenter userClosedNowPlaying];
-    return [super frkKey:key repeat:isRepeat];
 }
 
 @end

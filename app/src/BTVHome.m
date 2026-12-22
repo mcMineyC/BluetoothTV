@@ -6,6 +6,7 @@
 
 @implementation BTVHome {
     NSTimer *_leaseTimer;
+    FRKNowPlayingView *_nowPlaying;     // under the icon tile, while the device has a track
     BOOL _visible;
 }
 
@@ -16,9 +17,17 @@
 
 - (void)dealloc { [_leaseTimer invalidate]; }
 
+- (void)frkBuildSide {
+    [super frkBuildSide];
+    _nowPlaying = [[FRKNowPlayingView alloc] initWithFrame:CGRectMake(FRKP(120), FRKP(524), FRKP(460), FRKP(150))];
+    _nowPlaying.frkSource = BTVMediaIdentifier();
+    [self.frkRoot addSubview:_nowPlaying];
+}
+
 - (void)frkAppear:(BOOL)first {
     _visible = YES;
     [super frkAppear:first];
+    [_nowPlaying frkStart];
     [self btvRenewScan];
     [_leaseTimer invalidate];
     _leaseTimer = [NSTimer timerWithTimeInterval:8 target:self selector:@selector(btvRenewScan) userInfo:nil repeats:YES];
@@ -27,6 +36,7 @@
 
 - (void)frkDisappear:(BOOL)final {
     _visible = NO;
+    [_nowPlaying frkStop];
     [_leaseTimer invalidate];
     _leaseTimer = nil;
     BTVBridge *b = [BTVBridge shared];

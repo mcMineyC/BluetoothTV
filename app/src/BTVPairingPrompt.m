@@ -105,7 +105,7 @@ static NSString *Spaced(NSString *code) {
     NSString *key = [NSString stringWithFormat:@"%@|%@|%@", addr, kind, BTVStr(p, @"code")];
     if ([key isEqualToString:_shownKey]) return;
     _shownKey = key;
-    BTVWake();
+    FRKWake();
 
     _title.text = @"Bluetooth Pairing Request";
     _message.text = [NSString stringWithFormat:@"“%@” wants to pair with this Apple TV.", name];
