@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stop a running btsink (package upgrade, or an earlier "make install") before its files are replaced.
+P=/Library/LaunchDaemons/com.bluetoothtv.btsink.plist
+if [ -f $P ]; then launchctl unload $P 2>/dev/null; sleep 2; fi
+exit 0

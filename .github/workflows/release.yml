@@ -1,0 +1,41 @@
+# Push a version tag (git tag v1.2.0 && git push origin v1.2.0) to build the .deb and attach it to a GitHub release.
+# A tag with a suffix (v1.2.0-beta1) becomes a prerelease. A manual run only builds, and keeps the .deb as an artifact.
+name: Release .deb
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: brew install ldid
+      - run: packaging/build-deb.sh "$TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: out/BluetoothTV_*.deb
+          if-no-files-found: error
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/BluetoothTV_*.deb --clobber
+          else
+            flags=(--verify-tag --generate-notes --title "BluetoothTV $TAG")
+            case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+            gh release create "$TAG" out/BluetoothTV_*.deb "${flags[@]}"
+          fi
