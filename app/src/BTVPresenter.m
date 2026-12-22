@@ -1,14 +1,13 @@
 // BTVPresenter: runs for the life of AppleTV.app (started from the bundle constructor).
 //  - pairing prompt: pushed while bluetooth.json has a "pairing" request, popped when it is gone
 //  - Now Playing: pushed when playback starts (a connection that is playing, or a change to "playing"),
-//    popped when the source disconnects. Closing it with Menu suppresses the automatic opening until the
+//    and it closes itself when the source disconnects. Closing it with Menu suppresses the automatic opening until the
 //    track changes, the device reconnects, or playback was stopped/paused for at least 10 s
 //    (the Mac flaps between playing and stopped, S6). Not pushed over a video player.
 //  - toasts for pairing and connection results
 
 #import "BTV.h"
 
-static __weak BTVNowPlaying *gNP;
 static __weak BTVPairingPrompt *gPrompt;
 
 @implementation BTVPresenter {
@@ -26,6 +25,7 @@ static __weak BTVPairingPrompt *gPrompt;
 + (void)start {
     BTVPresenter *p = [self shared];
     BTVBridge *b = [BTVBridge shared];
+    BTVMediaStart();        // before the observer below, so the source is current when the presenter opens it
     [b start];
     // whatever is already in the files when AppleTV.app starts is not news
     p->_resultAt = BTVNum(BTVDictFor(b.bt, @"result"), @"at");
@@ -54,23 +54,22 @@ static void Toast(NSString *text) {
     else FRKToastNext(text);
 }
 
-+ (void)showNowPlayingFrom:(BRControllerStack *)stack {
-    [[self shared] present:stack automatic:NO];
++ (void)showNowPlaying { [[self shared] presentAutomatically:NO]; }
+
++ (void)userClosedNowPlaying { [self shared]->_suppressed = YES; }
+
+- (void)presentAutomatically:(BOOL)automatic {
+    if (automatic) BTVWake();
+    // Now Playing may already be in front, showing another app's source: this switches it to ours.
+    [BTVNowPlaying frkPresentSource:BTVMediaIdentifier()];
+    FRKLog(@"now playing shown (%@)", automatic ? @"automatic" : @"user");
 }
 
-- (void)present:(BRControllerStack *)stack automatic:(BOOL)automatic {
-    BTVNowPlaying *np = gNP;
-    if (np && [np frkAlive]) {
-        if (TopController() != np) { [np frkPop]; } else return;   // bring to front: pop and push again
-    }
-    np = [[BTVNowPlaying alloc] init];
-    np.btvOpenedAutomatically = automatic;
-    __weak BTVPresenter *weak = self;
-    np.btvOnUserClose = ^{ BTVPresenter *p = weak; if (p) p->_suppressed = YES; };
-    gNP = np;
-    if (automatic) BTVWake();
-    [stack ?: [BTVPresenter stack] pushController:np];
-    FRKLog(@"now playing shown (%@)", automatic ? @"automatic" : @"user");
+// Our source is on a Now Playing screen somewhere in the stack, maybe under its options menu.
+static BOOL Showing(void) {
+    for (id c in [[[BTVPresenter stack] controllers] copy])
+        if ([c respondsToSelector:@selector(frkShowSource:)] && [[c frkSource] isEqualToString:BTVMediaIdentifier()]) return YES;
+    return NO;
 }
 
 - (void)stateChanged {
@@ -115,8 +114,6 @@ static void Toast(NSString *text) {
     BOOL playing = connected && [status isEqualToString:@"playing"];
     BOOL wasPlaying = _connected && [_status isEqualToString:@"playing"];
     if (!connected) {
-        BTVNowPlaying *cur = gNP;
-        if (cur && [cur frkAlive]) { [cur frkPop]; FRKLog(@"now playing closed: disconnected"); }
         _suppressed = NO;
     } else {
         if (title.length && ![title isEqualToString:_title ?: @""]) _suppressed = NO;
@@ -124,10 +121,8 @@ static void Toast(NSString *text) {
         if (playing && _notPlayingSince && now - _notPlayingSince >= 10) _suppressed = NO;
         if (!_connected) _suppressed = NO;
         if (playing && !wasPlaying && !_suppressed && [BTVPrefs() boolForKey:@"autoNowPlaying"]) {
-            BTVNowPlaying *cur = gNP;
-            BOOL showing = cur && [cur frkAlive];
             BOOL promptUp = gPrompt && [gPrompt frkAlive];
-            if (!showing && !promptUp && !TopIsVideo()) [self present:nil automatic:YES];
+            if (!Showing() && !promptUp && !TopIsVideo()) [self presentAutomatically:YES];
         }
         if (playing) _notPlayingSince = 0;
     }

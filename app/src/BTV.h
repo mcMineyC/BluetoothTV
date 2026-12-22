@@ -7,7 +7,7 @@
 //
 // Screens: BTVHome (settings + device list, scans while visible), BTVDeviceMenu, BTVNowPlaying,
 // BTVPairingPrompt. BTVPresenter runs for the life of AppleTV.app: it shows the pairing prompt, opens
-// Now Playing when playback starts and closes it on disconnect.
+// Now Playing when playback starts. The screen closes itself on disconnect.
 
 #import "FRKit.h"
 
@@ -42,8 +42,6 @@ NSArray *BTVArray(id dict, NSString *key);
 // ---- app settings and glyphs -------------------------------------------------
 FRKSettings *BTVPrefs(void);                    // autoNowPlaying (BOOL, default YES)
 CAShapeLayer *BTVRuneLayer(CGRect frame, UIColor *color, CGFloat lineWidth);   // Bluetooth logo
-CAShapeLayer *BTVPlayLayer(CGRect frame, UIColor *color);
-CAShapeLayer *BTVPauseLayer(CGRect frame, UIColor *color);
 void BTVWake(void);                             // dismiss the screensaver
 NSString *BTVKindLabel(NSString *kind);         // "phone" -> "Phone"
 
@@ -60,10 +58,13 @@ NSString *BTVKindLabel(NSString *kind);         // "phone" -> "Phone"
 - (instancetype)initWithAddress:(NSString *)address;
 @end
 
-@interface BTVNowPlaying : FRKScreen
-@property (nonatomic) BOOL btvOpenedAutomatically;
-@property (nonatomic, copy) void (^btvOnUserClose)(void);
+// FRKit's Now Playing screen, which shows any app's source.
+@interface BTVNowPlaying : FRKNowPlaying
 @end
+
+// The connected device as a source in FRKit's system-wide now playing (FRKMediaCenter).
+void BTVMediaStart(void);
+NSString *BTVMediaIdentifier(void);
 
 @interface BTVPairingPrompt : FRKScreen
 @property (nonatomic, copy) NSDictionary *btvDemo;  // debug: show this instead of bluetooth.json's prompt
@@ -72,6 +73,7 @@ NSString *BTVKindLabel(NSString *kind);         // "phone" -> "Phone"
 // ---- presenter ------------------------------------------------------------------
 @interface BTVPresenter : NSObject
 + (void)start;
-+ (void)showNowPlayingFrom:(BRControllerStack *)stack;   // user request (settings row, debug)
++ (void)showNowPlaying;                         // user request (settings row, debug)
++ (void)userClosedNowPlaying;                   // don't reopen it by itself for now
 + (BRControllerStack *)stack;
 @end

@@ -47,25 +47,6 @@ CAShapeLayer *BTVRuneLayer(CGRect frame, UIColor *color, CGFloat lineWidth) {
     return l;
 }
 
-CAShapeLayer *BTVPlayLayer(CGRect frame, UIColor *color) {
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    [p moveToPoint:CGPointMake(18, 8)];
-    [p addLineToPoint:CGPointMake(88, 50)];
-    [p addLineToPoint:CGPointMake(18, 92)];
-    [p closePath];
-    CAShapeLayer *l = FRKGlyphLayer(frame, p);
-    l.fillColor = color.CGColor;
-    return l;
-}
-
-CAShapeLayer *BTVPauseLayer(CGRect frame, UIColor *color) {
-    UIBezierPath *p = [UIBezierPath bezierPathWithRect:CGRectMake(18, 10, 22, 80)];
-    [p appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(60, 10, 22, 80)]];
-    CAShapeLayer *l = FRKGlyphLayer(frame, p);
-    l.fillColor = color.CGColor;
-    return l;
-}
-
 // ---- BTVListScreen -----------------------------------------------------------------
 
 @implementation BTVListScreen

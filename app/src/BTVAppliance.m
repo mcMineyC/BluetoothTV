@@ -52,7 +52,7 @@ static void BTVInit(void) {
             [FRKApplicationStack() pushController:[[BTVHome alloc] init]];
         }];
         [FRKDebug registerCommand:@"np" handler:^(NSArray *args) {
-            [BTVPresenter showNowPlayingFrom:nil];
+            [BTVPresenter showNowPlaying];
         }];
         [FRKDebug registerCommand:@"prompt" handler:^(NSArray *args) {
             NSString *kind = args.count ? args[0] : @"compare";
