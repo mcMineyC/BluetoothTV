@@ -117,7 +117,7 @@ Things learned the hard way. Read before touching the box or git.
 - **History was rewritten on 2026-12-21** to remove Apple's and Broadcom's files. Never merge or push anything based on the old history (backup: `~/Developer/BluetoothTV-backup-2026-12-21.bundle`): it would bring the blobs back.
 - **Never commit** BlueTool, BTServer, `*.hcd` or `out/` (other than `out/ui/`). They are git-ignored and stored in the private `mcMineyC/BluetoothTV-blobs` (`tools/blobs.sh pull|push|status`, clone in `.blobs/`). The build does not need them.
 - `bt.sh` stages auto-commit with `git add .`; that also sweeps in `app/build/` (tracked, always dirty). `BT_NOCOMMIT=1` skips the commit; `make -C app btsink` sets it.
-- **FRKit:** the app builds against the submodule `FRKit/` (pinned at `32f7033`). Other sessions work on FRKit in their own checkouts. The FRKit session bumps the pin; after a bump, run `make -C app` and reinstall. Sharing the box: FRKit's `HANDOFF.md`.
+- **FRKit:** the app builds against the submodule `FRKit/` (pinned at `9ca6601`, on its `main`). Other sessions work on FRKit in their own checkouts. The FRKit session bumps the pin; after a bump, run `make -C app` and reinstall. Sharing the box: FRKit's `HANDOFF.md`.
 
 ### Pitfalls already hit (do not repeat)
 - `launchctl unload -w` does not keep BTServer off (FRKit `HANDOFF.md`, launchd). Use `launchctl disable system/com.apple.BTServer`.
