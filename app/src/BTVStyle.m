@@ -12,16 +12,6 @@ FRKSettings *BTVPrefs(void) {
     return s;
 }
 
-void BTVWake(void) {
-    // _updateActivity: only restarts the idle timer; a saver that is already up needs the dismiss (no-op otherwise)
-    @try {
-        id m = [BRC(ATVScreenSaverManager) singleton];
-        [m _dismissScreenSaver:nil];
-        [m _updateActivity:nil];
-    }
-    @catch (NSException *e) { FRKLog(@"wake: %@", e); }
-}
-
 NSString *BTVKindLabel(NSString *kind) {
     if ([kind isEqualToString:@"phone"]) return @"Phone";
     if ([kind isEqualToString:@"computer"]) return @"Computer";

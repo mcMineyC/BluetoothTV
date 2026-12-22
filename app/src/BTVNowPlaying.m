@@ -1,7 +1,7 @@
 // BTVNowPlaying: publishes the Bluetooth source (AVRCP metadata pushed by btsink) to FRKit's system-wide now playing
 // (FRKMediaCenter), so every FRKit app on the box can show and control it, and FRKit's Now Playing screen for it.
 // Remote: Play/Pause or Select = play/pause, Left/Right = previous/next, Up/Down = volume (AVRCP absolute volume, the
-// phone's slider follows), Select held = options and the other sources, Menu = close.
+// phone's slider follows), Play/Pause held = options and the other sources, Menu = close.
 // Sources without metadata (a Mac sends none, S6) show "Bluetooth Audio" and the device name.
 
 #import "BTV.h"
@@ -90,6 +90,10 @@ void BTVMediaStart(void) {
     gSource = [[FRKMediaSource alloc] initWithKind:@"music"];
     gSource.frkStatus = ^FRKMediaStatus *{ return MediaStatus(); };
     gSource.frkCommand = ^(FRKMediaCommand command, double value) { MediaCommand(command, value); };
+    // FRKit opens Now Playing when the device starts playing, unless an app is open, and closes it on disconnect. A
+    // pause shorter than the default 10 s doesn't count: the Mac flaps between playing and stopped (S6).
+    gSource.frkOpensNowPlaying = YES;
+    gSource.frkShouldOpen = ^BOOL{ return [BTVPrefs() boolForKey:@"autoNowPlaying"]; };
     void (^changed)(NSNotification *) = ^(NSNotification *n) {
         NSDictionary *np = [BTVBridge shared].np;
         if (!BTVBool(np, @"connected")) { gHasPlayed = NO; gStatus = nil; }
@@ -114,11 +118,6 @@ NSString *BTVMediaIdentifier(void) { return gSource.identifier; }
         };
     }
     return self;
-}
-
-- (BOOL)frkKey:(FRKKey)key repeat:(BOOL)isRepeat {
-    if (key == FRKKeyMenu && [self.frkSource isEqualToString:BTVMediaIdentifier()]) [BTVPresenter userClosedNowPlaying];
-    return [super frkKey:key repeat:isRepeat];
 }
 
 @end

@@ -34,11 +34,12 @@ btsink must be running (`bash bt.sh btsink-start`); without it the screen says s
 - `BTVBridge` connects to btsink's socket `/var/mobile/bt/btsink.sock` (S10, `state_sock.c`). The daemon pushes both states on connect and every change after that, and the bridge posts `BTVStateChanged`. Commands go back over the same socket. EOF means the daemon is gone: the state is cleared, `running` turns NO, and the bridge retries every second. Seen after `killall btsink`: launchd restarted the daemon and the app was back within ~1 s. No polling and no pid check any more.
 - `BTVPresenter` starts from the bundle constructor, so it runs whenever AppleTV.app runs, not only while the app is open:
   - **pairing prompt** pushed on top of anything while `bluetooth.json` has `pairing`, popped when it is gone. It wakes the screensaver (`ATVScreenSaverManager _updateActivity:`).
-  - **Now Playing opens** when a connected source changes to `playing`, if "Show Now Playing" is Automatically (default). It does not open over a controller whose class name contains Player/Video/Movie [inference: covers FRKPlayer and the stock players].
-  - **Now Playing closes** when `connected` goes false, or moves on to another app's source that is playing.
-  - The screen is FRKit's `FRKNowPlaying`. `BTVNowPlaying.m` publishes the connected device to FRKit's `FRKMediaCenter` as `bluetoothtv.music`, so JellyfinTV and SendspinTV can show and control it too, and hold Select > Sources lists them all. With "Play Several Sources at Once" off, starting another source sends `pause` to the phone. See `FRKit/docs/components/MediaCenter.md`.
-  - Menu on Now Playing suppresses the automatic opening until the track title changes, the source reconnects, or playback was not playing for 10 s. The Mac flaps between playing and stopped (S6); without the 10 s rule it would keep reopening.
   - toasts for pairing/connection results.
+- **Now Playing** is FRKit's `FRKNowPlaying`. `BTVNowPlaying.m` publishes the connected device to FRKit's `FRKMediaCenter` as `bluetoothtv.music`, so JellyfinTV and SendspinTV can show and control it too. See `FRKit/docs/components/MediaCenter.md`.
+  - FRKit opens it when the device starts to play, if "Show Now Playing" is Automatically (default), and closes it (or moves on to another source that plays) when `connected` goes false.
+  - It does not open while any FRKit app is open, this one included, or over a video. `BTVHome` shows the track under the Bluetooth tile instead.
+  - A pause shorter than 10 s does not reopen it, unless the track changed: the Mac flaps between playing and stopped (S6).
+  - With "Play Several Sources at Once" off (hold Play/Pause > Sources), starting another source sends `pause` to the phone.
 - `BTVHome`, `BTVDeviceMenu`: `BTVListScreen` = FRKit's `FRKListScreen` (the stock Settings layout: icon tile on the left, title over the list) with the Bluetooth logo, reloaded on every state change. `FRKList` = sectioned rows with the stock focus (dark fill, white outline, glow) and `>` on rows that open a screen. Metrics were measured from a screenshot of the stock General screen (`out/ui/stock-settings-general.jpg`).
 - FRKit's own screens (keyboard for the name, confirm dialogs) use the theme (`FRKTheme useSettingsLook`): black, white text, dark-grey accent.
 

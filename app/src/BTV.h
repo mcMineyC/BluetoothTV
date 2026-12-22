@@ -6,8 +6,8 @@
 //   btsink.cmd       FIFO, one command per line
 //
 // Screens: BTVHome (settings + device list, scans while visible), BTVDeviceMenu, BTVNowPlaying,
-// BTVPairingPrompt. BTVPresenter runs for the life of AppleTV.app: it shows the pairing prompt, opens
-// Now Playing when playback starts. The screen closes itself on disconnect.
+// BTVPairingPrompt. BTVPresenter runs for the life of AppleTV.app: it shows the pairing prompt.
+// FRKit opens Now Playing when playback starts and closes it on disconnect.
 
 #import "FRKit.h"
 
@@ -17,7 +17,6 @@ extern NSString *const BTVStateChangedNotification;
 
 // AppleTV.app's screensaver manager (class dump: out/appletv/AppleTV.objc.txt)
 @interface NSObject (BTVScreenSaver)
-- (void)_dismissScreenSaver:(id)arg;    // does nothing when no saver is up
 - (void)showScreenSaver;
 @end
 
@@ -42,7 +41,6 @@ NSArray *BTVArray(id dict, NSString *key);
 // ---- app settings and glyphs -------------------------------------------------
 FRKSettings *BTVPrefs(void);                    // autoNowPlaying (BOOL, default YES)
 CAShapeLayer *BTVRuneLayer(CGRect frame, UIColor *color, CGFloat lineWidth);   // Bluetooth logo
-void BTVWake(void);                             // dismiss the screensaver
 NSString *BTVKindLabel(NSString *kind);         // "phone" -> "Phone"
 
 // ---- screens --------------------------------------------------------------------
@@ -74,6 +72,5 @@ NSString *BTVMediaIdentifier(void);
 @interface BTVPresenter : NSObject
 + (void)start;
 + (void)showNowPlaying;                         // user request (settings row, debug)
-+ (void)userClosedNowPlaying;                   // don't reopen it by itself for now
 + (BRControllerStack *)stack;
 @end
