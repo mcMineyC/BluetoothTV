@@ -1,0 +1,29 @@
+#!/bin/sh
+# Same steps as "make -C app install". Runs as root on the Apple TV.
+[ "$1" = configure ] || exit 0
+B=/var/mobile/bt
+KEY=com.apple.frontrow.appliance.bluetoothtv
+APPLE=/System/Library/LaunchDaemons/com.apple.BTServer.plist
+OURS=/Library/LaunchDaemons/com.bluetoothtv.btsink.plist
+
+# This unit's Bluetooth firmware comes from the box's own BlueTool. Stop here if that fails, with Apple's stack intact.
+if ! $B/btsink extract-fw; then
+  echo "BluetoothTV: no Bluetooth firmware found for this Apple TV; Apple's Bluetooth service was left alone." >&2
+  exit 1
+fi
+
+# iOS 8 launchd: "unload -w" stores nothing when the job is already unloaded; "disable" always does.
+launchctl disable system/com.apple.BTServer
+launchctl unload $APPLE 2>/dev/null
+killall BTServer 2>/dev/null
+sleep 1
+launchctl enable system/com.bluetoothtv.btsink
+launchctl load -w $OURS
+
+# main-menu icon cache
+M=/var/mobile/Library/Caches/AppleTV/MainMenu
+ICON=/Applications/AppleTV.app/Appliances/BluetoothTV.frappliance/AppIcon.png
+mkdir -p $M && cp $ICON $M/$KEY@720.png && cp $ICON $M/$KEY@1080.png && chown -R mobile:mobile $M
+rm -f /var/mobile/Library/Caches/BluetoothTV.boot
+killall AppleTV 2>/dev/null
+exit 0

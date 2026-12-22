@@ -1,0 +1,3 @@
+#!/bin/sh
+launchctl unload /Library/LaunchDaemons/com.bluetoothtv.btsink.plist 2>/dev/null
+exit 0

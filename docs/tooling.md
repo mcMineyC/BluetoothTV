@@ -97,4 +97,18 @@ Not a `bt.sh` stage: `make -C app` (targets `install` = `install-service` + `ins
 
 Note: `bt.sh`'s auto-commit (`git add .`) also picks up whatever is in `app/` at that moment.
 
+## The .deb (`packaging/`, `.github/workflows/release.yml`)
+
+Release: `git tag v1.2.0 && git push origin v1.2.0`. GitHub Actions builds `BluetoothTV_1.2.0.deb` and attaches it to a release; a suffix (`v1.2.0-beta1`) makes it a prerelease. Locally: `packaging/build-deb.sh 1.2.0` writes `out/BluetoothTV_1.2.0.deb`.
+
+It holds the app, btsink with its launchd job, and the Settings hook, and does what `make -C app install` does. Copy it to the box, then:
+```sh
+dpkg -i BluetoothTV_1.2.0.deb   # also replaces a "make install" copy; bonds and settings are kept
+dpkg -r com.bluetoothtv         # Apple's Bluetooth stack back, bonds and settings kept
+dpkg -P com.bluetoothtv         # and delete those too
+```
+No Apple or Broadcom firmware is inside: `postinst` runs `btsink extract-fw` on the box and leaves Apple's stack alone if that fails. The BTstack licence allows personal, non-commercial use only.
+
+Checked on the box with `dpkg-deb` and `dpkg --no-act`; a real install, upgrade and removal are still untested.
+
 Back to the index: [`HANDOFF.md`](../HANDOFF.md).

@@ -1,0 +1,13 @@
+Package: com.bluetoothtv
+Name: BluetoothTV
+Version: @VERSION@
+Architecture: iphoneos-arm
+Section: Multimedia
+Priority: optional
+Maintainer: mcMineyC
+Depends: firmware (>= 8.0), firmware (<< 9.0), mobilesubstrate, bash, coreutils-bin, shell-cmds
+Installed-Size: @SIZE@
+Description: Bluetooth audio receiver for the Apple TV 3
+ Stream music from a phone or computer to the Apple TV over Bluetooth (A2DP), with a
+ Now Playing screen and device settings. Replaces Apple's Bluetooth service while installed;
+ removing the package restores it. For personal, non-commercial use only (BTstack license).
